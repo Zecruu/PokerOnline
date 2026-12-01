@@ -164,17 +164,39 @@
             ).join('');
         }
 
-        renderMenuThemes() {
-            const container = document.getElementById('menuThemePicker');
-            container.innerHTML = Object.values(T.TILE_THEMES).map(th => `
-                <button class="theme-pill ${th.id === this.themeId ? 'active' : ''}" data-theme="${th.id}">
-                    <span class="theme-swatch" style="background:${th.back}"></span>
-                    ${th.name}
-                </button>
-            `).join('');
-            container.querySelectorAll('.theme-pill').forEach(btn => {
-                btn.addEventListener('click', () => this.applyTheme(btn.dataset.theme));
+        renderThemeGalleryInto(containerEl, closeModalOnPick) {
+            if (!containerEl) return;
+            const previewCodes = ['1D', '1B', 'FL', 'JK'];
+            containerEl.innerHTML = Object.values(T.TILE_THEMES).map(th => {
+                const isAct = th.id === this.themeId;
+                const tilesHtml = previewCodes.map(c =>
+                    `<div class="theme-preview-tile">${T.renderTileSVG(c, th.id)}</div>`
+                ).join('') + `<div class="theme-preview-tile">${T.renderTileBackSVG(th.id)}</div>`;
+                return `
+                    <button class="theme-card ${isAct ? 'active' : ''}" data-theme="${th.id}">
+                        <div class="theme-card-head">
+                            <span class="theme-card-title">${this.esc(th.name)}</span>
+                            ${isAct ? '<span class="theme-card-active">Active</span>' : ''}
+                        </div>
+                        <div class="theme-card-sub">${this.esc(th.tagline || '')}</div>
+                        <div class="theme-preview-strip" style="background:${th.tableBg}">
+                            ${tilesHtml}
+                        </div>
+                    </button>
+                `;
+            }).join('');
+            containerEl.querySelectorAll('.theme-card').forEach(btn => {
+                btn.addEventListener('click', () => {
+                    this.applyTheme(btn.dataset.theme);
+                    this.showToast(`Tile Set: ${T.TILE_THEMES[btn.dataset.theme].name}`);
+                    if (closeModalOnPick) this.closeModal('themeModal');
+                });
             });
+        }
+
+        renderMenuThemes() {
+            this.renderThemeGalleryInto(document.getElementById('menuThemePicker'), false);
+            this.renderThemeGalleryInto(document.getElementById('modalThemePicker'), true);
         }
 
         applyTheme(themeId) {
@@ -188,11 +210,9 @@
             if (this.state) this.renderGame();
         }
 
-        cycleTheme() {
-            const ids = Object.keys(T.TILE_THEMES);
-            const next = ids[(ids.indexOf(this.themeId) + 1) % ids.length];
-            this.applyTheme(next);
-            this.showToast(`Tile Set: ${T.TILE_THEMES[next].name}`);
+        openThemeModal() {
+            this.renderThemeGalleryInto(document.getElementById('modalThemePicker'), true);
+            this.openModal('themeModal');
         }
 
         updateMuteButton() {
@@ -258,7 +278,7 @@
                 this.closeModal('roundOverModal');
                 this.openFairnessModal();
             });
-            document.getElementById('btnCycleTheme').addEventListener('click', () => this.cycleTheme());
+            document.getElementById('btnCycleTheme').addEventListener('click', () => this.openThemeModal());
             document.getElementById('btnMute').addEventListener('click', () => {
                 T.audio.toggleMute();
                 this.updateMuteButton();

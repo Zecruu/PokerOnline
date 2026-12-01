@@ -148,10 +148,10 @@
           </div>
         </div>
 
-        <!-- Designer Tile Set Selector -->
+        <!-- Designer Tile Set Gallery -->
         <div class="theme-shelf">
-          <div class="theme-shelf-label">Designer Tile Set</div>
-          <div id="menuThemePicker" class="theme-pills"></div>
+          <div class="theme-shelf-label">Designer Tile Sets — Pick Your Collection</div>
+          <div id="menuThemePicker" class="theme-gallery-grid"></div>
         </div>
 
         <div class="fairness-banner">
@@ -438,6 +438,22 @@
           <h3>5. Pure Fair Randomness</h3>
           <p>Every deal generates a fresh 256-bit cryptographic seed and shuffles all 152 tiles with unbiased rejection-sampled Fisher-Yates. Neither bots nor other players ever receive hidden tiles. Click <strong>Fair Deal ✓</strong> after any hand to mathematically verify the entire wall order.</p>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== DESIGNER TILE SETS MODAL ==================== -->
+  <div id="themeModal" class="modal-overlay hidden">
+    <div class="modal-sheet card-sheet">
+      <div class="modal-header">
+        <div>
+          <h2>Designer Tile Sets</h2>
+          <p class="modal-sub">Switch tile artwork, tile backs, and parlor felt live anytime.</p>
+        </div>
+        <button class="close-btn" data-close="themeModal">✕</button>
+      </div>
+      <div class="modal-body">
+        <div id="modalThemePicker" class="theme-gallery-grid"></div>
       </div>
     </div>
   </div>
