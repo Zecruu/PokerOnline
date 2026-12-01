@@ -16,6 +16,17 @@ export interface Game {
 
 export const GAMES: Game[] = [
   {
+    id: "mahj-parlor",
+    title: "Mahj Parlor",
+    description:
+      "American Mahjong for 2, 3, or 4 players online! Full 2026 Parlor Card, Charleston passing, Jokers, designer porcelain tile sets, and provably fair CSPRNG shuffles.",
+    thumbnail: "/games/mahj-parlor/thumbnail.svg",
+    href: "/games/mahj-parlor/index.html",
+    badge: "NEW",
+    badgeColor: "gold",
+    isFree: true,
+  },
+  {
     id: "stick-royale",
     title: "Stick Royale",
     description:

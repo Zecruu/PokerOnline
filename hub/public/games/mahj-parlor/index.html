@@ -1,0 +1,352 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>Mahj Parlor — Online American Mahjong</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <!-- ==================== HOME / MENU SCREEN ==================== -->
+  <div id="menuScreen" class="screen active">
+    <div class="parlor-backdrop"></div>
+    <div class="menu-shell">
+      <header class="menu-header">
+        <a href="/" class="hub-back-link" title="Back to Zecru Games">← Zecru Hub</a>
+        <div class="header-actions">
+          <button id="btnMenuRules" class="pill-btn">How to Play</button>
+          <button id="btnMenuCard" class="pill-btn">2026 Card</button>
+        </div>
+      </header>
+
+      <section class="hero-card">
+        <div id="heroTiles" class="hero-tiles" aria-hidden="true"></div>
+        <h1 class="brand-title">MAHJ <span>PARLOR</span></h1>
+        <p class="brand-sub">American Mahjong • 2, 3, or 4 Players Online • Provably Fair Shuffles</p>
+
+        <div class="name-row">
+          <label for="playerNameInput">Your Parlor Name</label>
+          <input id="playerNameInput" type="text" maxlength="18" placeholder="Enter your name" autocomplete="off">
+        </div>
+
+        <div class="mode-grid">
+          <!-- Private Online Table -->
+          <div class="mode-card featured">
+            <div class="mode-tag">Online Multiplayer</div>
+            <h2>Play with Friends</h2>
+            <p>Create a private 2, 3, or 4-player table with a shareable code, or join a friend's table.</p>
+            <div class="seat-picker" id="createSeatPicker">
+              <button class="seg-btn" data-seats="2">2P</button>
+              <button class="seg-btn" data-seats="3">3P</button>
+              <button class="seg-btn active" data-seats="4">4P</button>
+            </div>
+            <label class="toggle-row">
+              <input type="checkbox" id="createFillBots">
+              <span>Fill empty seats with Fair AI Bots</span>
+            </label>
+            <button id="btnCreateRoom" class="primary-btn full">Create Private Table</button>
+            <div class="join-inline">
+              <input id="joinCodeInput" type="text" maxlength="6" placeholder="6-LETTER CODE" autocomplete="off">
+              <button id="btnJoinRoom" class="secondary-btn">Join</button>
+            </div>
+          </div>
+
+          <!-- Quick Match Online -->
+          <div class="mode-card">
+            <div class="mode-tag gold">Live Matchmaking</div>
+            <h2>Quick Match</h2>
+            <p>Jump straight into an open online parlor table with 2, 3, or 4 live players.</p>
+            <div class="seat-picker" id="quickSeatPicker">
+              <button class="seg-btn active" data-seats="2">2P</button>
+              <button class="seg-btn" data-seats="3">3P</button>
+              <button class="seg-btn" data-seats="4">4P</button>
+            </div>
+            <button id="btnQuickMatch" class="gold-btn full">Find Online Table</button>
+          </div>
+
+          <!-- Solo Practice vs Fair Bots -->
+          <div class="mode-card">
+            <div class="mode-tag sage">Instant Play</div>
+            <h2>Solo Practice</h2>
+            <p>Practice the 2026 Card &amp; Charleston against fair AI bots that never peek at hidden tiles.</p>
+            <div class="seat-picker" id="soloSeatPicker">
+              <button class="seg-btn" data-seats="2">2P</button>
+              <button class="seg-btn" data-seats="3">3P</button>
+              <button class="seg-btn active" data-seats="4">4P</button>
+            </div>
+            <div class="select-row">
+              <label for="soloCharlestonSelect">Charleston</label>
+              <select id="soloCharlestonSelect">
+                <option value="full">Full Charleston</option>
+                <option value="quick">Quick Charleston</option>
+                <option value="off">Skip Charleston</option>
+              </select>
+            </div>
+            <button id="btnStartSolo" class="secondary-btn full">Start Solo Table</button>
+          </div>
+        </div>
+
+        <!-- Designer Tile Set Selector -->
+        <div class="theme-shelf">
+          <div class="theme-shelf-label">Designer Tile Set</div>
+          <div id="menuThemePicker" class="theme-pills"></div>
+        </div>
+
+        <div class="fairness-banner">
+          <span class="shield-icon">✦</span>
+          <span><strong>Pure CSPRNG Randomness:</strong> Every 152-tile wall uses unbiased cryptographic Fisher-Yates shuffling with verifiable SHA-256 commit-reveal proofs. Zero rigging, zero peeking.</span>
+        </div>
+      </section>
+    </div>
+  </div>
+
+  <!-- ==================== ONLINE LOBBY SCREEN ==================== -->
+  <div id="lobbyScreen" class="screen">
+    <div class="parlor-backdrop"></div>
+    <div class="lobby-card">
+      <div class="lobby-top">
+        <button id="btnLeaveLobby" class="pill-btn">← Leave</button>
+        <div class="lobby-code-box">
+          <span>TABLE CODE</span>
+          <strong id="lobbyCodeDisplay">------</strong>
+          <button id="btnCopyCode" class="tiny-btn">Copy Invite</button>
+        </div>
+      </div>
+
+      <h2 id="lobbyTitle">Parlor Table Lobby</h2>
+      <p id="lobbySubtitle" class="lobby-sub">Waiting for players to take their seats...</p>
+
+      <div id="lobbySeats" class="lobby-seats"></div>
+
+      <div id="hostSettingsPanel" class="host-settings hidden">
+        <h3>Table Settings (Host)</h3>
+        <div class="setting-row">
+          <span>Table Size</span>
+          <div class="seat-picker" id="lobbySeatPicker">
+            <button class="seg-btn" data-seats="2">2P</button>
+            <button class="seg-btn" data-seats="3">3P</button>
+            <button class="seg-btn" data-seats="4">4P</button>
+          </div>
+        </div>
+        <div class="setting-row">
+          <span>Empty Seats</span>
+          <label class="toggle-row compact">
+            <input type="checkbox" id="lobbyFillBots">
+            <span>Fill empty seats with AI Bots</span>
+          </label>
+        </div>
+        <div class="setting-row">
+          <span>Charleston</span>
+          <select id="lobbyCharlestonSelect">
+            <option value="full">Full Charleston</option>
+            <option value="quick">Quick Charleston</option>
+            <option value="off">Skip Charleston</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="lobby-footer">
+        <button id="btnStartOnlineGame" class="primary-btn full hidden">Deal Tiles &amp; Start Match</button>
+        <p id="lobbyReadyHint" class="lobby-hint"></p>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== LIVE GAME TABLE SCREEN ==================== -->
+  <div id="gameScreen" class="screen">
+    <div id="tableFelt" class="table-felt">
+      <!-- Top Bar -->
+      <header class="game-topbar">
+        <div class="topbar-left">
+          <button id="btnExitGame" class="icon-pill" title="Leave Table">←</button>
+          <div class="meta-chip" id="hudRoomChip">SOLO</div>
+          <div class="meta-chip">Rd <strong id="hudRound">1</strong></div>
+          <div class="meta-chip wall-chip">Wall <strong id="hudWall">152</strong></div>
+        </div>
+        <div class="topbar-right">
+          <button id="btnFairness" class="fair-chip" title="Verify Cryptographic Fairness Proof">
+            <span class="fair-dot"></span> Fair Deal ✓
+          </button>
+          <button id="btnOpenCard" class="gold-pill">2026 Card</button>
+          <button id="btnCycleTheme" class="icon-pill" title="Switch Designer Tile Set">🎨</button>
+          <button id="btnGameRules" class="icon-pill" title="Rules &amp; Tile Guide">?</button>
+          <button id="btnMute" class="icon-pill" title="Toggle Sound">🔊</button>
+        </div>
+      </header>
+
+      <!-- Opponent Seats + Center Table Arena -->
+      <main id="tableArena" class="table-arena seats-4">
+        <!-- Across Seat (Top) -->
+        <section id="seatAcross" class="opponent-seat seat-across hidden"></section>
+
+        <!-- Middle Row: Left Opponent | Center Discard Mat | Right Opponent -->
+        <div class="middle-row">
+          <section id="seatLeft" class="opponent-seat seat-left hidden"></section>
+
+          <section class="center-mat">
+            <div class="center-header">
+              <span id="phasePill" class="phase-pill">Dealing...</span>
+              <span id="turnIndicator" class="turn-indicator"></span>
+            </div>
+
+            <!-- Contextual Interactive Action Bar (Charleston / Draw / Claim / Mahjong) -->
+            <div id="actionBanner" class="action-banner hidden"></div>
+
+            <!-- Discard Pool -->
+            <div class="discard-zone">
+              <div class="discard-label">Discards (<span id="discardCount">0</span>)</div>
+              <div id="discardPool" class="discard-pool"></div>
+            </div>
+
+            <!-- Live Ticker + Quick Emotes -->
+            <div class="table-footer-strip">
+              <div id="activityTicker" class="activity-ticker">Welcome to Mahj Parlor.</div>
+              <div class="emote-bar" id="emoteBar">
+                <button class="emote-btn" data-emote="Nice tile! ✨">✨</button>
+                <button class="emote-btn" data-emote="Good luck! 🍀">🍀</button>
+                <button class="emote-btn" data-emote="So close! 👀">👀</button>
+                <button class="emote-btn" data-emote="Mahj! 🀄">🀄</button>
+              </div>
+            </div>
+          </section>
+
+          <section id="seatRight" class="opponent-seat seat-right hidden"></section>
+        </div>
+      </main>
+
+      <!-- Pinned Hand Blueprint Strip (Mahj Parlour signature helper) -->
+      <section id="pinnedStrip" class="pinned-strip">
+        <div class="pinned-meta">
+          <span id="pinnedBadge" class="pinned-badge">Suggested</span>
+          <strong id="pinnedTitle">Analyzing rack...</strong>
+          <span id="pinnedAway" class="away-pill">-- away</span>
+        </div>
+        <div id="pinnedSlots" class="pinned-slots"></div>
+        <div class="pinned-actions">
+          <button id="btnToggleSuggestions" class="tiny-btn">Top Hands ▾</button>
+          <button id="btnOpenCardFromStrip" class="tiny-btn">Change</button>
+        </div>
+      </section>
+
+      <!-- Collapsible Top-3 Suggested Hands Drawer -->
+      <section id="suggestionsTray" class="suggestions-tray hidden"></section>
+
+      <!-- Player Rack & Controls -->
+      <footer class="player-dock">
+        <div class="player-dock-top">
+          <div class="me-identity">
+            <span id="myWindBadge" class="wind-badge">East</span>
+            <strong id="myNameLabel">You</strong>
+            <span class="score-pill"><span id="myScoreLabel">0</span> pts</span>
+          </div>
+          <div class="rack-tools">
+            <button id="btnSortSuit" class="tiny-btn">Sort Suit</button>
+            <button id="btnSortRank" class="tiny-btn">Sort #</button>
+            <button id="btnJokerSwap" class="gold-pill tiny hidden">Swap Joker!</button>
+            <button id="btnDeclareMahjong" class="mahjong-btn hidden">★ MAHJONG! ★</button>
+            <button id="btnDiscardSelected" class="primary-btn tiny hidden">Discard</button>
+          </div>
+        </div>
+
+        <div class="rack-tray">
+          <div id="myExposedArea" class="my-exposed hidden"></div>
+          <div id="myHandRack" class="my-hand-rack"></div>
+        </div>
+      </footer>
+    </div>
+  </div>
+
+  <!-- ==================== 2026 PARLOR CARD DRAWER ==================== -->
+  <div id="cardModal" class="modal-overlay hidden">
+    <div class="modal-sheet card-sheet">
+      <div class="modal-header">
+        <div>
+          <h2>2026 Parlor Card</h2>
+          <p class="modal-sub">Tap <strong>Pin</strong> on any line to track it above your rack. Soap (White Dragon) = 0.</p>
+        </div>
+        <button class="close-btn" data-close="cardModal">✕</button>
+      </div>
+      <div id="cardSectionTabs" class="section-tabs"></div>
+      <div id="cardLinesList" class="card-lines-list"></div>
+    </div>
+  </div>
+
+  <!-- ==================== FAIRNESS PROOF MODAL ==================== -->
+  <div id="fairnessModal" class="modal-overlay hidden">
+    <div class="modal-sheet">
+      <div class="modal-header">
+        <div>
+          <h2>Provably Fair Shuffle Proof</h2>
+          <p class="modal-sub">100% Unbiased Cryptographic CSPRNG Fisher-Yates Deal</p>
+        </div>
+        <button class="close-btn" data-close="fairnessModal">✕</button>
+      </div>
+      <div class="modal-body" id="fairnessBody"></div>
+    </div>
+  </div>
+
+  <!-- ==================== ROUND OVER / MAHJONG MODAL ==================== -->
+  <div id="roundOverModal" class="modal-overlay hidden">
+    <div class="modal-sheet roundover-sheet">
+      <div class="modal-header">
+        <div>
+          <h2 id="roundOverTitle">MAHJONG!</h2>
+          <p id="roundOverSubtitle" class="modal-sub"></p>
+        </div>
+        <button class="close-btn" data-close="roundOverModal">✕</button>
+      </div>
+      <div class="modal-body" id="roundOverBody"></div>
+      <div class="modal-footer">
+        <button id="btnVerifyRoundFairness" class="secondary-btn">Verify Shuffle Proof</button>
+        <button id="btnNextRound" class="primary-btn">Deal Next Hand</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== RULES & TILE GUIDE MODAL ==================== -->
+  <div id="rulesModal" class="modal-overlay hidden">
+    <div class="modal-sheet">
+      <div class="modal-header">
+        <div>
+          <h2>American Mahjong Quick Guide</h2>
+          <p class="modal-sub">Everything you need to play Mahj Parlor</p>
+        </div>
+        <button class="close-btn" data-close="rulesModal">✕</button>
+      </div>
+      <div class="modal-body rules-body">
+        <div class="rule-block">
+          <h3>1. The 152 Tiles</h3>
+          <p><strong>Suits (1–9):</strong> Dots (D), Bams (B), Craks (C) — 4 copies each. <strong>Winds:</strong> N, E, W, S. <strong>Dragons:</strong> Red (matches Craks), Green (matches Bams), Soap/White (matches Dots AND acts as <strong>0</strong> in 2026 hands!). <strong>8 Flowers</strong> (all match each other) and <strong>8 Jokers</strong>.</p>
+        </div>
+        <div class="rule-block">
+          <h3>2. The Charleston</h3>
+          <p>Before play starts, pass 3 unwanted tiles at a time to build toward a line on the <strong>2026 Card</strong>. <strong>Jokers can never be passed!</strong> On the last pass of a Charleston, you may Blind Pass 1–3 tiles.</p>
+        </div>
+        <div class="rule-block">
+          <h3>3. Calling Discards &amp; Jokers</h3>
+          <p>When another player discards a tile you need, you may call it for a <strong>Pong (3)</strong>, <strong>Kong (4)</strong>, <strong>Quint (5)</strong>, or <strong>Mahjong</strong>. Jokers can substitute in any group of 3 or more (never in Singles or Pairs) and can never be called when discarded.</p>
+        </div>
+        <div class="rule-block">
+          <h3>4. Joker Exchange</h3>
+          <p>On your turn (after drawing or claiming), if anyone on the table has an exposed Joker and you hold the natural tile it represents, click <strong>Swap Joker!</strong> to trade your tile for their Joker!</p>
+        </div>
+        <div class="rule-block">
+          <h3>5. Pure Fair Randomness</h3>
+          <p>Every deal generates a fresh 256-bit cryptographic seed and shuffles all 152 tiles with unbiased rejection-sampled Fisher-Yates. Neither bots nor other players ever receive hidden tiles. Click <strong>Fair Deal ✓</strong> after any hand to mathematically verify the entire wall order.</p>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Notification -->
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="https://cdn.socket.io/4.7.4/socket.io.min.js"></script>
+  <script src="engine.js"></script>
+  <script src="tiles.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,1313 @@
+/**
+ * Mahj Parlor — Client Controller (Online Multiplayer + Solo Practice)
+ */
+(function () {
+    'use strict';
+
+    const E = window.MahjEngine;
+    const T = window.MahjTiles;
+
+    class MahjParlorApp {
+        constructor() {
+            this.mode = null; // 'online' | 'solo'
+            this.socket = null;
+            this.roomCode = null;
+            this.hostId = null;
+            this.lobbyState = null;
+
+            // Solo local game instance
+            this.soloGame = null;
+            this.soloTimer = null;
+
+            // Current sanitized state view (identical shape for online & solo!)
+            this.state = null;
+            this.claimTimeoutMs = 12000;
+            this.claimTickTimer = null;
+
+            // UI state
+            this.themeId = localStorage.getItem('mahj_theme') || 'porcelain';
+            this.sortMode = 'suit';
+            this.selectedUids = []; // 1 tile in play_discard, up to 3 in charleston/courtesy
+            this.blindCount = 0;
+            this.pinnedPatternId = null; // null = auto-track #1 closest suggested hand
+            this.cardFilter = 'ALL';
+            this.lastPhaseKey = '';
+            this.lastDiscardCount = 0;
+            this.roundOverShownForRound = 0;
+
+            // Menu selections
+            this.createSeats = 4;
+            this.quickSeats = 2;
+            this.soloSeats = 4;
+
+            this.init();
+        }
+
+        init() {
+            this.loadPlayerName();
+            this.renderHeroTiles();
+            this.renderMenuThemes();
+            this.applyTheme(this.themeId);
+            this.bindUIEvents();
+            this.updateMuteButton();
+
+            // Check ?room=CODE invite parameter
+            const params = new URLSearchParams(window.location.search);
+            const inviteCode = params.get('room');
+            if (inviteCode && inviteCode.trim().length >= 4) {
+                document.getElementById('joinCodeInput').value = inviteCode.trim().toUpperCase();
+                this.showToast(`Invite code ${inviteCode.trim().toUpperCase()} ready — click Join!`);
+            }
+        }
+
+        loadPlayerName() {
+            let name = localStorage.getItem('mahj_player_name') || '';
+            if (!name) {
+                try {
+                    const userData = localStorage.getItem('user_data');
+                    if (userData) {
+                        const parsed = JSON.parse(userData);
+                        if (parsed && parsed.username) name = parsed.username;
+                    }
+                } catch (e) {}
+            }
+            document.getElementById('playerNameInput').value = name || '';
+        }
+
+        getPlayerName() {
+            const val = document.getElementById('playerNameInput').value.trim();
+            const name = val || 'Parlor Player';
+            localStorage.setItem('mahj_player_name', name);
+            return name;
+        }
+
+        showScreen(id) {
+            document.querySelectorAll('.screen').forEach(s => s.classList.remove('active'));
+            const el = document.getElementById(id);
+            if (el) el.classList.add('active');
+        }
+
+        showToast(msg) {
+            const toast = document.getElementById('toast');
+            toast.textContent = msg;
+            toast.classList.remove('hidden');
+            clearTimeout(this._toastTimer);
+            this._toastTimer = setTimeout(() => toast.classList.add('hidden'), 3000);
+        }
+
+        renderHeroTiles() {
+            const codes = ['2D', 'DW', '2B', '6C', 'FL', 'JK'];
+            document.getElementById('heroTiles').innerHTML = codes.map(c =>
+                `<div class="tile-card">${T.renderTileSVG(c, this.themeId)}</div>`
+            ).join('');
+        }
+
+        renderMenuThemes() {
+            const container = document.getElementById('menuThemePicker');
+            container.innerHTML = Object.values(T.TILE_THEMES).map(th => `
+                <button class="theme-pill ${th.id === this.themeId ? 'active' : ''}" data-theme="${th.id}">
+                    <span class="theme-swatch" style="background:${th.back}"></span>
+                    ${th.name}
+                </button>
+            `).join('');
+            container.querySelectorAll('.theme-pill').forEach(btn => {
+                btn.addEventListener('click', () => this.applyTheme(btn.dataset.theme));
+            });
+        }
+
+        applyTheme(themeId) {
+            if (!T.TILE_THEMES[themeId]) themeId = 'porcelain';
+            this.themeId = themeId;
+            localStorage.setItem('mahj_theme', themeId);
+            const felt = document.getElementById('tableFelt');
+            if (felt) felt.style.background = T.TILE_THEMES[themeId].tableBg;
+            this.renderHeroTiles();
+            this.renderMenuThemes();
+            if (this.state) this.renderGame();
+        }
+
+        cycleTheme() {
+            const ids = Object.keys(T.TILE_THEMES);
+            const next = ids[(ids.indexOf(this.themeId) + 1) % ids.length];
+            this.applyTheme(next);
+            this.showToast(`Tile Set: ${T.TILE_THEMES[next].name}`);
+        }
+
+        updateMuteButton() {
+            document.getElementById('btnMute').textContent = T.audio.muted ? '🔇' : '🔊';
+        }
+
+        // ─── EVENT BINDINGS ─────────────────────────────────────────────────
+        bindUIEvents() {
+            // Segmented seat pickers on menu
+            this.bindSeatPicker('createSeatPicker', v => { this.createSeats = v; });
+            this.bindSeatPicker('quickSeatPicker', v => { this.quickSeats = v; });
+            this.bindSeatPicker('soloSeatPicker', v => { this.soloSeats = v; });
+
+            document.getElementById('btnCreateRoom').addEventListener('click', () => this.createOnlineRoom());
+            document.getElementById('btnJoinRoom').addEventListener('click', () => this.joinOnlineRoom());
+            document.getElementById('joinCodeInput').addEventListener('keydown', e => {
+                if (e.key === 'Enter') this.joinOnlineRoom();
+            });
+            document.getElementById('btnQuickMatch').addEventListener('click', () => this.quickMatchOnline());
+            document.getElementById('btnStartSolo').addEventListener('click', () => this.startSoloGame());
+
+            // Lobby controls
+            document.getElementById('btnLeaveLobby').addEventListener('click', () => this.leaveGame());
+            document.getElementById('btnCopyCode').addEventListener('click', () => this.copyInviteLink());
+            document.getElementById('btnStartOnlineGame').addEventListener('click', () => {
+                if (this.socket) this.socket.emit('mahj:startGame');
+            });
+
+            this.bindSeatPicker('lobbySeatPicker', v => this.emitLobbySetting({ targetSeats: v }));
+            document.getElementById('lobbyFillBots').addEventListener('change', e => {
+                this.emitLobbySetting({ fillWithBots: e.target.checked });
+            });
+            document.getElementById('lobbyCharlestonSelect').addEventListener('change', e => {
+                this.emitLobbySetting({ charlestonMode: e.target.value });
+            });
+
+            // Top bar & Modals
+            document.getElementById('btnExitGame').addEventListener('click', () => this.leaveGame());
+            document.getElementById('btnMenuRules').addEventListener('click', () => this.openModal('rulesModal'));
+            document.getElementById('btnGameRules').addEventListener('click', () => this.openModal('rulesModal'));
+            document.getElementById('btnMenuCard').addEventListener('click', () => this.openCardModal());
+            document.getElementById('btnOpenCard').addEventListener('click', () => this.openCardModal());
+            document.getElementById('btnOpenCardFromStrip').addEventListener('click', () => this.openCardModal());
+            document.getElementById('btnFairness').addEventListener('click', () => this.openFairnessModal());
+            document.getElementById('btnVerifyRoundFairness').addEventListener('click', () => {
+                this.closeModal('roundOverModal');
+                this.openFairnessModal();
+            });
+            document.getElementById('btnCycleTheme').addEventListener('click', () => this.cycleTheme());
+            document.getElementById('btnMute').addEventListener('click', () => {
+                T.audio.toggleMute();
+                this.updateMuteButton();
+            });
+
+            // Close modal buttons & backdrop click
+            document.querySelectorAll('[data-close]').forEach(btn => {
+                btn.addEventListener('click', () => this.closeModal(btn.dataset.close));
+            });
+            document.querySelectorAll('.modal-overlay').forEach(ov => {
+                ov.addEventListener('click', e => {
+                    if (e.target === ov) ov.classList.add('hidden');
+                });
+            });
+
+            // Rack controls
+            document.getElementById('btnSortSuit').addEventListener('click', () => {
+                this.sortMode = 'suit';
+                this.renderGame();
+            });
+            document.getElementById('btnSortRank').addEventListener('click', () => {
+                this.sortMode = 'rank';
+                this.renderGame();
+            });
+            document.getElementById('btnDiscardSelected').addEventListener('click', () => this.discardSelectedTile());
+            document.getElementById('btnDeclareMahjong').addEventListener('click', () => this.declareMahjong());
+            document.getElementById('btnJokerSwap').addEventListener('click', () => this.performFirstJokerSwap());
+            document.getElementById('btnToggleSuggestions').addEventListener('click', () => {
+                document.getElementById('suggestionsTray').classList.toggle('hidden');
+            });
+            document.getElementById('btnNextRound').addEventListener('click', () => this.requestNextRound());
+
+            // Emotes
+            document.querySelectorAll('.emote-btn').forEach(btn => {
+                btn.addEventListener('click', () => {
+                    const text = btn.dataset.emote;
+                    if (this.mode === 'online' && this.socket) {
+                        this.socket.emit('mahj:emote', { text });
+                    } else {
+                        this.showToast(`You: ${text}`);
+                    }
+                });
+            });
+        }
+
+        bindSeatPicker(id, onChange) {
+            const el = document.getElementById(id);
+            if (!el) return;
+            el.querySelectorAll('.seg-btn').forEach(btn => {
+                btn.addEventListener('click', () => {
+                    el.querySelectorAll('.seg-btn').forEach(b => b.classList.remove('active'));
+                    btn.classList.add('active');
+                    onChange(Number(btn.dataset.seats));
+                });
+            });
+        }
+
+        openModal(id) {
+            document.getElementById(id).classList.remove('hidden');
+        }
+        closeModal(id) {
+            document.getElementById(id).classList.add('hidden');
+        }
+
+        // ─── SOCKET.IO ONLINE MULTIPLAYER ───────────────────────────────────
+        ensureSocket() {
+            if (this.socket) return this.socket;
+            if (typeof window.io !== 'function') {
+                this.showToast('Socket.IO failed to load — try Solo mode or refresh.');
+                return null;
+            }
+            const isLocal = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
+            const host = isLocal
+                ? 'http://localhost:3001'
+                : (window.SOCKET_SERVER_URL ||
+                    (window.location.origin.includes('zecrugames.com') ? window.location.origin : 'https://www.zecrugames.com'));
+
+            this.socket = window.io(host, { transports: ['websocket', 'polling'], timeout: 10000 });
+
+            this.socket.on('connect_error', () => {
+                this.showToast('Unable to reach multiplayer server. Try Solo Practice or check server.');
+            });
+
+            this.socket.on('mahj:error', (err) => {
+                this.showToast((err && err.error) || 'Action could not be completed.');
+            });
+
+            this.socket.on('mahj:roomJoined', (lobby) => {
+                this.mode = 'online';
+                this.roomCode = lobby.code;
+                this.hostId = lobby.hostId;
+                this.lobbyState = lobby;
+                this.renderLobby();
+                this.showScreen('lobbyScreen');
+            });
+
+            this.socket.on('mahj:lobbyUpdate', (lobby) => {
+                this.lobbyState = lobby;
+                this.hostId = lobby.hostId;
+                this.renderLobby();
+            });
+
+            this.socket.on('mahj:state', (payload) => {
+                this.mode = 'online';
+                this.roomCode = payload.roomCode;
+                this.hostId = payload.hostId;
+                this.claimTimeoutMs = payload.claimTimeoutMs || 12000;
+                this.onStateReceived(payload.state);
+            });
+
+            this.socket.on('mahj:emote', (data) => {
+                this.showToast(`${data.name}: ${data.text}`);
+            });
+
+            return this.socket;
+        }
+
+        createOnlineRoom() {
+            const sock = this.ensureSocket();
+            if (!sock) return;
+            sock.emit('mahj:createRoom', {
+                playerName: this.getPlayerName(),
+                targetSeats: this.createSeats,
+                fillWithBots: document.getElementById('createFillBots').checked,
+                charlestonMode: 'full',
+                isPublic: false
+            });
+        }
+
+        joinOnlineRoom() {
+            const code = document.getElementById('joinCodeInput').value.trim().toUpperCase();
+            if (code.length < 4) {
+                this.showToast('Enter a valid 6-letter room code.');
+                return;
+            }
+            const sock = this.ensureSocket();
+            if (!sock) return;
+            sock.emit('mahj:joinRoom', {
+                code,
+                playerName: this.getPlayerName()
+            });
+        }
+
+        quickMatchOnline() {
+            const sock = this.ensureSocket();
+            if (!sock) return;
+            sock.emit('mahj:quickMatch', {
+                playerName: this.getPlayerName(),
+                targetSeats: this.quickSeats
+            });
+        }
+
+        emitLobbySetting(patch) {
+            if (this.socket && this.lobbyState && this.lobbyState.hostId === this.socket.id) {
+                this.socket.emit('mahj:updateSettings', patch);
+            }
+        }
+
+        copyInviteLink() {
+            if (!this.roomCode) return;
+            const url = `${window.location.origin}${window.location.pathname}?room=${this.roomCode}`;
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+                navigator.clipboard.writeText(url).then(() => {
+                    this.showToast(`Copied invite link for table ${this.roomCode}!`);
+                }).catch(() => {
+                    this.showToast(`Room Code: ${this.roomCode}`);
+                });
+            } else {
+                this.showToast(`Room Code: ${this.roomCode}`);
+            }
+        }
+
+        renderLobby() {
+            const lobby = this.lobbyState;
+            if (!lobby) return;
+            const isHost = this.socket && lobby.hostId === this.socket.id;
+
+            document.getElementById('lobbyCodeDisplay').textContent = lobby.code;
+            document.getElementById('lobbyTitle').textContent = lobby.isPublic
+                ? `Quick Match Table (${lobby.settings.targetSeats}P)`
+                : 'Private Parlor Table';
+
+            const target = lobby.settings.targetSeats;
+            const humans = lobby.players.length;
+            const fillBots = lobby.settings.fillWithBots;
+
+            document.getElementById('lobbySubtitle').textContent = fillBots
+                ? `${humans} human player(s) seated • Empty seats will be filled with Fair AI Bots`
+                : `${humans} / ${target} players seated`;
+
+            // Render seat cards
+            const seatsEl = document.getElementById('lobbySeats');
+            let html = '';
+            let botIdx = 0;
+            for (let i = 0; i < target; i++) {
+                const p = lobby.players[i];
+                if (p) {
+                    html += `<div class="lobby-seat filled">
+                        <span class="seat-name">${this.esc(p.name)}</span>
+                        <span class="seat-tag">${p.isHost ? 'HOST' : 'READY'}</span>
+                    </div>`;
+                } else if (fillBots) {
+                    html += `<div class="lobby-seat bot">
+                        <span class="seat-name">${E.BOT_NAMES[botIdx++ % E.BOT_NAMES.length]}</span>
+                        <span class="seat-tag">FAIR AI</span>
+                    </div>`;
+                } else {
+                    html += `<div class="lobby-seat">
+                        <span class="seat-name" style="opacity:0.5">Open Seat ${i + 1}</span>
+                        <span class="seat-tag">WAITING</span>
+                    </div>`;
+                }
+            }
+            seatsEl.innerHTML = html;
+
+            // Host settings panel
+            const hostPanel = document.getElementById('hostSettingsPanel');
+            hostPanel.classList.toggle('hidden', !isHost);
+            if (isHost) {
+                document.querySelectorAll('#lobbySeatPicker .seg-btn').forEach(b => {
+                    b.classList.toggle('active', Number(b.dataset.seats) === target);
+                });
+                document.getElementById('lobbyFillBots').checked = fillBots;
+                document.getElementById('lobbyCharlestonSelect').value = lobby.settings.charlestonMode;
+            }
+
+            const canStart = isHost && (fillBots ? (target >= 2) : (humans >= 2));
+            document.getElementById('btnStartOnlineGame').classList.toggle('hidden', !canStart);
+            document.getElementById('lobbyReadyHint').textContent = canStart
+                ? 'Ready to deal! Share the code for more friends or click Deal Tiles now.'
+                : (isHost
+                    ? 'Invite at least 1 more player — or check "Fill empty seats with AI Bots" to start now.'
+                    : 'Waiting for the host to deal the tiles...');
+        }
+
+        // ─── SOLO PRACTICE ENGINE ───────────────────────────────────────────
+        startSoloGame() {
+            this.mode = 'solo';
+            this.roomCode = null;
+            this.pinnedPatternId = null;
+            this.roundOverShownForRound = 0;
+            clearTimeout(this.soloTimer);
+
+            const seatCount = this.soloSeats;
+            const charlestonMode = document.getElementById('soloCharlestonSelect').value;
+            const players = [{ id: 'human_0', name: this.getPlayerName(), isBot: false }];
+            for (let i = 1; i < seatCount; i++) {
+                players.push({
+                    id: `solo_bot_${i}`,
+                    name: E.BOT_NAMES[(i - 1) % E.BOT_NAMES.length],
+                    isBot: true
+                });
+            }
+
+            this.soloGame = new E.MahjGame({ players, charlestonMode, roundNumber: 1 });
+            T.audio.playShuffle();
+            this.syncSoloView();
+        }
+
+        syncSoloView() {
+            if (!this.soloGame) return;
+            this.onStateReceived(this.soloGame.getViewForPlayer(0));
+            this.scheduleSoloBots();
+        }
+
+        scheduleSoloBots() {
+            clearTimeout(this.soloTimer);
+            const g = this.soloGame;
+            if (!g || g.phase === 'round_over') return;
+
+            let botNeedsTurn = false;
+            if (g.phase === 'charleston') {
+                for (let s = 1; s < g.seatCount; s++) {
+                    if (g.charlestonSubmissions[s] === undefined) { botNeedsTurn = true; break; }
+                }
+            } else if (g.phase === 'claim_window' && g.pendingDiscard) {
+                for (const sStr of Object.keys(g.pendingDiscard.eligible)) {
+                    const s = Number(sStr);
+                    if (g.players[s].isBot && !g.pendingDiscard.responses[s]) { botNeedsTurn = true; break; }
+                }
+            } else if ((g.phase === 'play_draw' || g.phase === 'play_discard') && g.players[g.currentTurn].isBot) {
+                botNeedsTurn = true;
+            }
+
+            if (botNeedsTurn) {
+                this.soloTimer = setTimeout(() => {
+                    if (!this.soloGame) return;
+                    const acted = this.soloGame.stepBots();
+                    if (acted) this.syncSoloView();
+                }, 620);
+            }
+        }
+
+        leaveGame() {
+            clearTimeout(this.soloTimer);
+            clearInterval(this.claimTickTimer);
+            this.soloGame = null;
+            this.state = null;
+            this.selectedUids = [];
+            this.blindCount = 0;
+            this.pinnedPatternId = null;
+            if (this.socket) {
+                this.socket.emit('mahj:leaveRoom');
+            }
+            this.closeModal('roundOverModal');
+            this.closeModal('cardModal');
+            this.closeModal('fairnessModal');
+            this.showScreen('menuScreen');
+        }
+
+        // ─── STATE UPDATE HANDLER ───────────────────────────────────────────
+        onStateReceived(nextState) {
+            const prev = this.state;
+            this.state = nextState;
+
+            // Play subtle audio feedback on state transitions
+            if (prev) {
+                if (nextState.discards.length > this.lastDiscardCount) {
+                    T.audio.playTileClick(860);
+                } else if (nextState.phase === 'round_over' && prev.phase !== 'round_over') {
+                    if (nextState.winner) T.audio.playMahjongFanfare();
+                } else if (nextState.phase === 'claim_window' && prev.phase !== 'claim_window') {
+                    if (nextState.claimWindow && nextState.claimWindow.myClaims.length > 0) {
+                        T.audio.playClaimChime();
+                    }
+                }
+            }
+            this.lastDiscardCount = nextState.discards.length;
+
+            // Reset selection whenever phase/step changes
+            const phaseKey = `${nextState.roundNumber}:${nextState.phase}:${nextState.charleston ? nextState.charleston.stepIndex : ''}:${nextState.turnNumber}`;
+            if (phaseKey !== this.lastPhaseKey) {
+                this.selectedUids = [];
+                this.blindCount = 0;
+                this.lastPhaseKey = phaseKey;
+            }
+
+            this.showScreen('gameScreen');
+            this.renderGame();
+
+            // Show Round Over celebration once per round
+            if (nextState.phase === 'round_over' && this.roundOverShownForRound !== nextState.roundNumber) {
+                this.roundOverShownForRound = nextState.roundNumber;
+                this.openRoundOverModal();
+            }
+        }
+
+        // ─── PLAYER ACTIONS (DISPATCH TO ONLINE OR SOLO) ────────────────────
+        sendCharlestonPass() {
+            const st = this.state;
+            if (!st || !st.charleston) return;
+            const need = 3 - this.blindCount;
+            if (this.selectedUids.length !== need) {
+                this.showToast(`Select ${need} non-Joker tile(s) to pass.`);
+                return;
+            }
+            T.audio.playShuffle();
+            if (this.mode === 'solo') {
+                const res = this.soloGame.submitCharlestonPass(0, this.selectedUids.slice(), this.blindCount);
+                if (!res.ok) this.showToast(res.error);
+                else { this.selectedUids = []; this.blindCount = 0; this.syncSoloView(); }
+            } else {
+                this.socket.emit('mahj:charlestonPass', {
+                    tileUids: this.selectedUids.slice(),
+                    blindCount: this.blindCount
+                });
+            }
+        }
+
+        sendCharlestonVote(agree) {
+            if (this.mode === 'solo') {
+                this.soloGame.submitCharlestonVote(0, agree);
+                this.syncSoloView();
+            } else {
+                this.socket.emit('mahj:charlestonVote', { agree });
+            }
+        }
+
+        sendCourtesyPass() {
+            T.audio.playShuffle();
+            if (this.mode === 'solo') {
+                const res = this.soloGame.submitCourtesyPass(0, this.selectedUids.slice());
+                if (!res.ok) this.showToast(res.error);
+                else { this.selectedUids = []; this.syncSoloView(); }
+            } else {
+                this.socket.emit('mahj:courtesyPass', { tileUids: this.selectedUids.slice() });
+            }
+        }
+
+        drawFromWall() {
+            T.audio.playTileClick(1040);
+            if (this.mode === 'solo') {
+                const res = this.soloGame.drawTile(0);
+                if (!res.ok) this.showToast(res.error);
+                else this.syncSoloView();
+            } else {
+                this.socket.emit('mahj:draw');
+            }
+        }
+
+        discardSelectedTile(explicitUid) {
+            const uid = explicitUid || this.selectedUids[0];
+            if (!uid) {
+                this.showToast('Tap a tile in your rack to select it first.');
+                return;
+            }
+            T.audio.playTileClick(820);
+            if (this.mode === 'solo') {
+                const res = this.soloGame.discardTile(0, uid);
+                if (!res.ok) this.showToast(res.error);
+                else { this.selectedUids = []; this.syncSoloView(); }
+            } else {
+                this.socket.emit('mahj:discard', { tileUid: uid });
+            }
+        }
+
+        sendClaim(type) {
+            if (type !== 'pass') T.audio.playClaimChime();
+            if (this.mode === 'solo') {
+                const res = this.soloGame.submitClaim(0, type);
+                if (!res.ok) this.showToast(res.error);
+                else this.syncSoloView();
+            } else {
+                this.socket.emit('mahj:claim', { type });
+            }
+        }
+
+        performJokerSwap(swap) {
+            T.audio.playClaimChime();
+            if (this.mode === 'solo') {
+                const res = this.soloGame.swapJoker(0, swap.targetSeat, swap.meldIndex, swap.naturalTileUid);
+                if (!res.ok) this.showToast(res.error);
+                else this.syncSoloView();
+            } else {
+                this.socket.emit('mahj:jokerSwap', {
+                    targetSeat: swap.targetSeat,
+                    meldIndex: swap.meldIndex,
+                    naturalTileUid: swap.naturalTileUid
+                });
+            }
+        }
+
+        performFirstJokerSwap() {
+            if (this.state && this.state.myJokerSwaps && this.state.myJokerSwaps.length > 0) {
+                this.performJokerSwap(this.state.myJokerSwaps[0]);
+            }
+        }
+
+        declareMahjong() {
+            T.audio.playMahjongFanfare();
+            if (this.mode === 'solo') {
+                const res = this.soloGame.declareSelfMahjong(0);
+                if (!res.ok) this.showToast(res.error);
+                else this.syncSoloView();
+            } else {
+                this.socket.emit('mahj:declareMahjong');
+            }
+        }
+
+        requestNextRound() {
+            this.closeModal('roundOverModal');
+            this.pinnedPatternId = null;
+            if (this.mode === 'solo') {
+                const prev = this.soloGame;
+                this.soloGame = new E.MahjGame({
+                    players: prev.players.map(p => ({ id: p.id, name: p.name, isBot: p.isBot })),
+                    charlestonMode: prev.charlestonMode,
+                    roundNumber: prev.roundNumber + 1,
+                    dealerSeat: (prev.dealerSeat + 1) % prev.seatCount,
+                    scores: prev.scores
+                });
+                T.audio.playShuffle();
+                this.syncSoloView();
+            } else {
+                this.socket.emit('mahj:nextRound');
+            }
+        }
+
+        // ─── GAME TABLE RENDERING ───────────────────────────────────────────
+        renderGame() {
+            const st = this.state;
+            if (!st) return;
+
+            const me = st.players[st.viewerSeat];
+            document.getElementById('hudRoomChip').textContent = this.mode === 'online' ? `TABLE ${this.roomCode}` : `SOLO ${st.seatCount}P`;
+            document.getElementById('hudRound').textContent = st.roundNumber;
+            document.getElementById('hudWall').textContent = st.wallRemaining;
+            document.getElementById('myWindBadge').textContent = me.wind;
+            document.getElementById('myNameLabel').textContent = me.name;
+            document.getElementById('myScoreLabel').textContent = me.score;
+
+            // Render opponent seats cleanly mapped to Left / Across / Right depending on 2P / 3P / 4P
+            this.renderOpponents(st);
+
+            // Render phase & center action banner
+            this.renderPhaseAndBanner(st);
+
+            // Render discards
+            this.renderDiscards(st);
+
+            // Ticker
+            const lastLog = st.actionLog[st.actionLog.length - 1];
+            document.getElementById('activityTicker').textContent = lastLog ? lastLog.msg : '';
+
+            // Pinned Hand Blueprint & Suggestions
+            this.renderSuggestionsAndBlueprint(me);
+
+            // Render Player's own Exposed Melds & Concealed Rack
+            this.renderMyRack(st, me);
+        }
+
+        renderOpponents(st) {
+            const acrossEl = document.getElementById('seatAcross');
+            const leftEl = document.getElementById('seatLeft');
+            const rightEl = document.getElementById('seatRight');
+            [acrossEl, leftEl, rightEl].forEach(el => {
+                el.classList.add('hidden');
+                el.classList.remove('active-turn');
+                el.innerHTML = '';
+            });
+
+            const relSeat = (offset) => st.players[(st.viewerSeat + offset) % st.seatCount];
+            const mapping = [];
+            if (st.seatCount === 2) {
+                mapping.push([acrossEl, relSeat(1)]);
+            } else if (st.seatCount === 3) {
+                mapping.push([rightEl, relSeat(1)]);
+                mapping.push([leftEl, relSeat(2)]);
+            } else {
+                mapping.push([rightEl, relSeat(1)]);
+                mapping.push([acrossEl, relSeat(2)]);
+                mapping.push([leftEl, relSeat(3)]);
+            }
+
+            const swaps = st.myJokerSwaps || [];
+
+            for (const [el, p] of mapping) {
+                el.classList.remove('hidden');
+                const isActive = (st.phase === 'play_draw' || st.phase === 'play_discard') && st.currentTurn === p.seat;
+                if (isActive) el.classList.add('active-turn');
+
+                const statusText = st.phase === 'charleston'
+                    ? (p.hasSubmittedCharleston ? 'Passed ✓' : 'Choosing...')
+                    : (isActive ? 'Thinking...' : `${p.handCount} tiles`);
+
+                const backsCount = Math.min(p.handCount, 14);
+                const backsHtml = Array.from({ length: backsCount }, () =>
+                    `<div class="mini-back">${T.renderTileBackSVG(this.themeId)}</div>`
+                ).join('');
+
+                const exposedHtml = p.exposed.map((meld, mIdx) => {
+                    const swapMatch = swaps.find(sw => sw.targetSeat === p.seat && sw.meldIndex === mIdx);
+                    const tilesHtml = meld.tiles.map(t =>
+                        `<div class="tile-card xs">${T.renderTileSVG(t, this.themeId)}</div>`
+                    ).join('');
+                    return `<div class="meld-group ${swapMatch ? 'swappable' : ''}" data-swap-seat="${p.seat}" data-swap-meld="${mIdx}" title="${swapMatch ? 'Click to swap your natural tile for this Joker!' : ''}">${tilesHtml}</div>`;
+                }).join('');
+
+                el.innerHTML = `
+                    <div class="opp-header">
+                        <span class="wind-badge">${p.wind}</span>
+                        <span class="opp-name">${this.esc(p.name)}</span>
+                        <span class="opp-score">${p.score} pts</span>
+                        <span class="opp-status">${statusText}</span>
+                    </div>
+                    <div class="opp-backs">${backsHtml}</div>
+                    ${exposedHtml ? `<div class="opp-exposed">${exposedHtml}</div>` : ''}
+                `;
+
+                // Bind direct Joker swap clicks on glowing opponent melds
+                el.querySelectorAll('.meld-group.swappable').forEach(groupEl => {
+                    groupEl.addEventListener('click', () => {
+                        const tSeat = Number(groupEl.dataset.swapSeat);
+                        const mIdx = Number(groupEl.dataset.swapMeld);
+                        const sw = swaps.find(x => x.targetSeat === tSeat && x.meldIndex === mIdx);
+                        if (sw) this.performJokerSwap(sw);
+                    });
+                });
+            }
+        }
+
+        renderPhaseAndBanner(st) {
+            clearInterval(this.claimTickTimer);
+            const phasePill = document.getElementById('phasePill');
+            const turnInd = document.getElementById('turnIndicator');
+            const banner = document.getElementById('actionBanner');
+            banner.classList.add('hidden');
+            banner.innerHTML = '';
+
+            const curPlayer = st.players[st.currentTurn];
+            const isMyTurn = st.currentTurn === st.viewerSeat;
+
+            if (st.phase === 'charleston' && st.charleston) {
+                const ch = st.charleston;
+                phasePill.textContent = `CHARLESTON ${ch.stepIndex + 1}/${ch.totalSteps}`;
+                turnInd.textContent = ch.label;
+                banner.classList.remove('hidden');
+
+                if (ch.submitted) {
+                    banner.innerHTML = `<div class="action-info"><h4>${this.esc(ch.label)}</h4><p>Waiting for other players to pass...</p></div>`;
+                    return;
+                }
+
+                if (ch.type === 'vote') {
+                    banner.innerHTML = `
+                        <div class="action-info">
+                            <h4>Continue to 2nd Charleston?</h4>
+                            <p>All players must agree to continue. If anyone declines, we move forward.</p>
+                        </div>
+                        <div class="action-btns">
+                            <button class="primary-btn tiny" id="btnVoteYes">Yes, Continue</button>
+                            <button class="secondary-btn" style="padding:6px 12px;font-size:0.8rem" id="btnVoteNo">No, Skip</button>
+                        </div>
+                    `;
+                    document.getElementById('btnVoteYes').onclick = () => this.sendCharlestonVote(true);
+                    document.getElementById('btnVoteNo').onclick = () => this.sendCharlestonVote(false);
+                } else if (ch.type === 'courtesy') {
+                    banner.innerHTML = `
+                        <div class="action-info">
+                            <h4>Courtesy Pass Across</h4>
+                            <p>Select <strong>0 to 3</strong> non-Joker tiles (${this.selectedUids.length} selected) to trade across.</p>
+                        </div>
+                        <div class="action-btns">
+                            <button class="primary-btn tiny" id="btnCourtesySubmit">Pass ${this.selectedUids.length} Tile${this.selectedUids.length === 1 ? '' : 's'}</button>
+                        </div>
+                    `;
+                    document.getElementById('btnCourtesySubmit').onclick = () => this.sendCourtesyPass();
+                } else {
+                    const need = 3 - this.blindCount;
+                    const arrowMap = { right: '→', left: '←', across: '↑' };
+                    banner.innerHTML = `
+                        <div class="action-info">
+                            <h4>${arrowMap[ch.dir] || ''} ${this.esc(ch.label)}</h4>
+                            <p>Select <strong>${need}</strong> non-Joker tile(s) from your rack (${this.selectedUids.length}/${need} selected).</p>
+                        </div>
+                        <div class="action-btns">
+                            ${ch.allowBlind ? `
+                                <div class="blind-stepper">
+                                    <span>Blind: ${this.blindCount}</span>
+                                    <button id="btnBlindMinus">−</button>
+                                    <button id="btnBlindPlus">+</button>
+                                </div>
+                            ` : ''}
+                            <button class="primary-btn tiny" id="btnPassCharleston" ${this.selectedUids.length !== need ? 'disabled style="opacity:0.55"' : ''}>
+                                Pass 3 Tiles
+                            </button>
+                        </div>
+                    `;
+                    if (ch.allowBlind) {
+                        document.getElementById('btnBlindMinus').onclick = () => {
+                            this.blindCount = Math.max(0, this.blindCount - 1);
+                            this.renderPhaseAndBanner(st);
+                        };
+                        document.getElementById('btnBlindPlus').onclick = () => {
+                            this.blindCount = Math.min(3, this.blindCount + 1);
+                            while (this.selectedUids.length > 3 - this.blindCount) this.selectedUids.pop();
+                            this.renderGame();
+                        };
+                    }
+                    document.getElementById('btnPassCharleston').onclick = () => this.sendCharlestonPass();
+                }
+                return;
+            }
+
+            if (st.phase === 'claim_window' && st.claimWindow) {
+                const cw = st.claimWindow;
+                const discarder = st.players[cw.discarderSeat];
+                phasePill.textContent = 'CLAIM WINDOW';
+                turnInd.textContent = `${discarder.name} discarded ${E.tileLabel(cw.tile.code)}`;
+
+                if (cw.myClaims.length > 0 && !cw.mySubmitted) {
+                    banner.classList.remove('hidden');
+                    const btnsHtml = cw.myClaims.map(c => {
+                        const cls = c.type === 'mahjong' ? 'mahjong-btn' : 'primary-btn tiny';
+                        return `<button class="${cls}" data-claim="${c.type}">${this.esc(c.label)}</button>`;
+                    }).join('');
+
+                    banner.innerHTML = `
+                        <div class="action-info">
+                            <div class="tile-card sm latest-discard">${T.renderTileSVG(cw.tile, this.themeId)}</div>
+                            <div>
+                                <h4>Call ${E.tileLabel(cw.tile.code)}?</h4>
+                                <p>Discarded by ${this.esc(discarder.name)}</p>
+                            </div>
+                        </div>
+                        <div class="action-btns">
+                            ${btnsHtml}
+                            <button class="secondary-btn" style="padding:6px 12px;font-size:0.8rem" data-claim="pass">Pass</button>
+                        </div>
+                        ${this.mode === 'online' ? '<div class="claim-timer-bar"><div class="claim-timer-fill" id="claimTimerFill" style="width:100%"></div></div>' : ''}
+                    `;
+                    banner.querySelectorAll('[data-claim]').forEach(btn => {
+                        btn.onclick = () => this.sendClaim(btn.dataset.claim);
+                    });
+
+                    if (this.mode === 'online') {
+                        const openedAt = cw.openedAt || Date.now();
+                        this.claimTickTimer = setInterval(() => {
+                            const fill = document.getElementById('claimTimerFill');
+                            if (!fill) return;
+                            const pct = Math.max(0, 100 - ((Date.now() - openedAt) / this.claimTimeoutMs) * 100);
+                            fill.style.width = `${pct}%`;
+                        }, 150);
+                    }
+                }
+                return;
+            }
+
+            if (st.phase === 'play_draw') {
+                phasePill.textContent = isMyTurn ? 'YOUR TURN • DRAW' : `${curPlayer.name.toUpperCase()}'S TURN`;
+                turnInd.textContent = isMyTurn ? 'Draw a tile from the wall' : `Waiting for ${curPlayer.name} to draw...`;
+                if (isMyTurn) {
+                    banner.classList.remove('hidden');
+                    banner.innerHTML = `
+                        <div class="action-info">
+                            <h4>Your Turn!</h4>
+                            <p>${st.wallRemaining} tiles remaining in the wall.</p>
+                        </div>
+                        <div class="action-btns">
+                            <button class="gold-btn" style="padding:8px 18px" id="btnDrawWall">Draw Tile from Wall</button>
+                        </div>
+                    `;
+                    document.getElementById('btnDrawWall').onclick = () => this.drawFromWall();
+                }
+                return;
+            }
+
+            if (st.phase === 'play_discard') {
+                phasePill.textContent = isMyTurn ? 'YOUR TURN • DISCARD' : `${curPlayer.name.toUpperCase()}'S TURN`;
+                turnInd.textContent = isMyTurn
+                    ? (st.myCanDeclareMahjong ? 'YOU HAVE MAHJONG!' : 'Tap a tile twice (or select & click Discard)')
+                    : `Waiting for ${curPlayer.name} to discard...`;
+                return;
+            }
+
+            if (st.phase === 'round_over') {
+                phasePill.textContent = st.wallGame ? 'WALL GAME' : 'MAHJONG!';
+                turnInd.textContent = st.winner ? `${st.winner.name} won the hand!` : 'Draw — Wall exhausted';
+                banner.classList.remove('hidden');
+                banner.innerHTML = `
+                    <div class="action-info">
+                        <h4>${st.winner ? `🏆 ${this.esc(st.winner.name)} won!` : 'Wall Game (Draw)'}</h4>
+                        <p>Click View Results to see revealed hands &amp; verify the shuffle proof.</p>
+                    </div>
+                    <div class="action-btns">
+                        <button class="gold-btn" style="padding:7px 14px" id="btnReopenSummary">View Results</button>
+                    </div>
+                `;
+                document.getElementById('btnReopenSummary').onclick = () => this.openRoundOverModal();
+            }
+        }
+
+        renderDiscards(st) {
+            document.getElementById('discardCount').textContent = st.discards.length;
+            const pool = document.getElementById('discardPool');
+            pool.innerHTML = st.discards.map((d, idx) => {
+                const isLatest = idx === st.discards.length - 1;
+                const who = st.players[d.seat] ? st.players[d.seat].name : '';
+                return `<div class="tile-card sm ${isLatest ? 'latest-discard' : ''}" title="${this.esc(E.tileLabel(d.tile.code))} — ${this.esc(who)}">${T.renderTileSVG(d.tile, this.themeId)}</div>`;
+            }).join('');
+            pool.scrollTop = pool.scrollHeight;
+        }
+
+        renderSuggestionsAndBlueprint(me) {
+            const topHands = E.evaluateBestHands(me.hand || [], me.exposed || [], 5);
+            let activeHand = this.pinnedPatternId
+                ? E.evaluateSpecificPattern(this.pinnedPatternId, me.hand || [], me.exposed || [])
+                : null;
+            if (!activeHand) activeHand = topHands[0] || null;
+
+            const badge = document.getElementById('pinnedBadge');
+            const title = document.getElementById('pinnedTitle');
+            const away = document.getElementById('pinnedAway');
+            const slotsEl = document.getElementById('pinnedSlots');
+
+            if (!activeHand) {
+                title.textContent = 'No compatible line';
+                away.textContent = '--';
+                slotsEl.innerHTML = '';
+            } else {
+                badge.textContent = this.pinnedPatternId ? 'Pinned' : 'Best Match';
+                title.textContent = `${activeHand.section} (${activeHand.points} pts)`;
+                away.textContent = activeHand.missing === 0 ? 'MAHJONG!' : `${activeHand.missing} away`;
+                slotsEl.innerHTML = activeHand.slots.map(s => {
+                    let chips = '';
+                    for (let i = 0; i < s.naturalHave; i++) {
+                        chips += `<span class="bp-chip have">${E.shortTileLabel(s.code)}</span>`;
+                    }
+                    for (let i = 0; i < s.jokersUsed; i++) {
+                        chips += `<span class="bp-chip joker">★</span>`;
+                    }
+                    for (let i = 0; i < s.missing; i++) {
+                        chips += `<span class="bp-chip need">${E.shortTileLabel(s.code)}</span>`;
+                    }
+                    return `<span class="bp-group">${chips}</span>`;
+                }).join('');
+            }
+
+            // Populate Top-3 collapsible suggestions tray
+            const tray = document.getElementById('suggestionsTray');
+            tray.innerHTML = topHands.slice(0, 3).map(h => {
+                const segs = h.display.map(seg => `<span class="seg-${seg.color}">${seg.text}</span>`).join(' ');
+                return `
+                    <div class="sug-card" data-pin="${h.patternId}">
+                        <div class="sug-card-top">
+                            <span>${h.section} • ${h.points}pts</span>
+                            <span class="away-pill">${h.missing === 0 ? 'READY!' : `${h.missing} away`}</span>
+                        </div>
+                        <div class="sug-card-line" style="background:#fdfaf3;padding:3px 6px;border-radius:6px">${segs}</div>
+                    </div>
+                `;
+            }).join('');
+            tray.querySelectorAll('.sug-card').forEach(card => {
+                card.addEventListener('click', () => {
+                    this.pinnedPatternId = card.dataset.pin;
+                    tray.classList.add('hidden');
+                    this.renderSuggestionsAndBlueprint(me);
+                    this.showToast('Pinned hand blueprint above your rack!');
+                });
+            });
+        }
+
+        renderMyRack(st, me) {
+            const isMyDiscard = st.phase === 'play_discard' && st.currentTurn === st.viewerSeat;
+            const isCharlestonSelect = st.phase === 'charleston' && st.charleston && !st.charleston.submitted && st.charleston.type !== 'vote';
+
+            // Contextual Dock Action Buttons
+            document.getElementById('btnDeclareMahjong').classList.toggle('hidden', !st.myCanDeclareMahjong);
+            document.getElementById('btnJokerSwap').classList.toggle('hidden', !(st.myJokerSwaps && st.myJokerSwaps.length > 0));
+            document.getElementById('btnDiscardSelected').classList.toggle('hidden', !(isMyDiscard && this.selectedUids.length === 1));
+
+            // My Exposed Melds
+            const expArea = document.getElementById('myExposedArea');
+            if (me.exposed && me.exposed.length > 0) {
+                expArea.classList.remove('hidden');
+                const swaps = st.myJokerSwaps || [];
+                expArea.innerHTML = me.exposed.map((m, mIdx) => {
+                    const swapMatch = swaps.find(sw => sw.targetSeat === st.viewerSeat && sw.meldIndex === mIdx);
+                    const tilesHtml = m.tiles.map(t => `<div class="tile-card sm">${T.renderTileSVG(t, this.themeId)}</div>`).join('');
+                    return `<div class="meld-group ${swapMatch ? 'swappable' : ''}" data-my-meld="${mIdx}">${tilesHtml}</div>`;
+                }).join('');
+                expArea.querySelectorAll('.meld-group.swappable').forEach(g => {
+                    g.onclick = () => {
+                        const mIdx = Number(g.dataset.myMeld);
+                        const sw = swaps.find(x => x.targetSeat === st.viewerSeat && x.meldIndex === mIdx);
+                        if (sw) this.performJokerSwap(sw);
+                    };
+                });
+            } else {
+                expArea.classList.add('hidden');
+                expArea.innerHTML = '';
+            }
+
+            // My Concealed Hand (keep newly drawn tile on far right for instant tactile clarity)
+            const sorted = E.sortTiles(me.hand || [], this.sortMode);
+            let displayHand = sorted;
+            if (st.lastDrawnUid) {
+                const drawnIdx = displayHand.findIndex(t => t.uid === st.lastDrawnUid);
+                if (drawnIdx !== -1) {
+                    const [drawn] = displayHand.splice(drawnIdx, 1);
+                    displayHand.push(drawn);
+                }
+            }
+
+            const receivedSet = new Set((st.charleston && st.charleston.lastReceivedUids) || []);
+            const rackEl = document.getElementById('myHandRack');
+            rackEl.innerHTML = displayHand.map(tile => {
+                const isSelected = this.selectedUids.includes(tile.uid);
+                const isNew = tile.uid === st.lastDrawnUid;
+                const isRec = receivedSet.has(tile.uid);
+                const isDisabled = isCharlestonSelect && tile.code === 'JK';
+                const classes = [
+                    'tile-card',
+                    isSelected ? 'selected' : '',
+                    isNew ? 'newly-drawn' : '',
+                    isRec ? 'received-highlight' : '',
+                    isDisabled ? 'disabled-tile' : ''
+                ].filter(Boolean).join(' ');
+                return `<div class="${classes}" data-uid="${tile.uid}" data-code="${tile.code}" title="${this.esc(E.tileLabel(tile.code))}">${T.renderTileSVG(tile, this.themeId)}</div>`;
+            }).join('');
+
+            rackEl.querySelectorAll('.tile-card').forEach(cardEl => {
+                cardEl.addEventListener('click', () => this.onRackTileClick(cardEl.dataset.uid, cardEl.dataset.code));
+            });
+        }
+
+        onRackTileClick(uid, code) {
+            const st = this.state;
+            if (!st) return;
+
+            // Charleston / Courtesy selection
+            if (st.phase === 'charleston' && st.charleston && !st.charleston.submitted && st.charleston.type !== 'vote') {
+                if (code === 'JK') {
+                    this.showToast('Jokers cannot be passed in the Charleston!');
+                    return;
+                }
+                const maxSel = st.charleston.type === 'courtesy' ? 3 : (3 - this.blindCount);
+                const idx = this.selectedUids.indexOf(uid);
+                if (idx !== -1) {
+                    this.selectedUids.splice(idx, 1);
+                } else if (this.selectedUids.length < maxSel) {
+                    this.selectedUids.push(uid);
+                    T.audio.playTileClick(960);
+                } else {
+                    this.showToast(`You already selected ${maxSel} tile(s). Tap one to deselect.`);
+                    return;
+                }
+                this.renderGame();
+                return;
+            }
+
+            // Discard phase: 1st tap selects, 2nd tap on same tile discards immediately!
+            if (st.phase === 'play_discard' && st.currentTurn === st.viewerSeat) {
+                if (this.selectedUids[0] === uid) {
+                    this.discardSelectedTile(uid);
+                } else {
+                    this.selectedUids = [uid];
+                    T.audio.playTileClick(980);
+                    this.renderGame();
+                }
+                return;
+            }
+
+            // Otherwise just allow highlighting for inspection
+            this.selectedUids = (this.selectedUids[0] === uid) ? [] : [uid];
+            this.renderGame();
+        }
+
+        // ─── 2026 PARLOR CARD MODAL ─────────────────────────────────────────
+        openCardModal() {
+            this.renderCardModal();
+            this.openModal('cardModal');
+        }
+
+        renderCardModal() {
+            const tabsEl = document.getElementById('cardSectionTabs');
+            const tabs = [{ id: 'ALL', name: 'All Sections' }].concat(E.CARD_SECTIONS);
+            tabsEl.innerHTML = tabs.map(sec =>
+                `<button class="sec-tab ${this.cardFilter === sec.id ? 'active' : ''}" data-sec="${sec.id}">${sec.name}</button>`
+            ).join('');
+            tabsEl.querySelectorAll('.sec-tab').forEach(btn => {
+                btn.onclick = () => {
+                    this.cardFilter = btn.dataset.sec;
+                    this.renderCardModal();
+                };
+            });
+
+            // Compute live distance per pattern if currently in a game
+            const distMap = {};
+            if (this.state) {
+                const me = this.state.players[this.state.viewerSeat];
+                const evals = E.evaluateBestHands(me.hand || [], me.exposed || []);
+                for (const ev of evals) distMap[ev.patternId] = ev.missing;
+            }
+
+            const listEl = document.getElementById('cardLinesList');
+            const sectionsToShow = this.cardFilter === 'ALL'
+                ? E.CARD_SECTIONS
+                : E.CARD_SECTIONS.filter(s => s.id === this.cardFilter);
+
+            let html = '';
+            for (const sec of sectionsToShow) {
+                const lines = E.PARLOR_CARD.filter(p => p.section === sec.id);
+                html += `<div class="card-sec-heading">${sec.name} <span>${sec.subtitle}</span></div>`;
+                for (const pat of lines) {
+                    const isPinned = this.pinnedPatternId === pat.id;
+                    const segs = pat.display.map(seg => `<span class="seg-${seg.color}">${seg.text}</span>`).join('');
+                    const dist = distMap[pat.id];
+                    html += `
+                        <div class="card-line-row ${isPinned ? 'pinned' : ''}">
+                            <div>
+                                <div class="card-line-pattern">${segs}</div>
+                                <div class="card-line-note">${this.esc(pat.note)}</div>
+                            </div>
+                            <div class="card-line-right">
+                                ${pat.concealed ? '<span class="concealed-badge">C</span>' : ''}
+                                <span class="pts-badge">${pat.points}</span>
+                                ${typeof dist === 'number' ? `<span class="dist-badge">${dist === 0 ? 'WIN!' : `${dist} away`}</span>` : ''}
+                                ${this.state ? `<button class="pin-btn ${isPinned ? 'active' : ''}" data-pin-id="${pat.id}">${isPinned ? 'Pinned' : 'Pin'}</button>` : ''}
+                            </div>
+                        </div>
+                    `;
+                }
+            }
+            listEl.innerHTML = html;
+
+            listEl.querySelectorAll('[data-pin-id]').forEach(btn => {
+                btn.onclick = () => {
+                    const pid = btn.dataset.pinId;
+                    this.pinnedPatternId = (this.pinnedPatternId === pid) ? null : pid;
+                    this.renderCardModal();
+                    if (this.state) this.renderGame();
+                    this.showToast(this.pinnedPatternId ? 'Hand pinned above your rack!' : 'Auto-tracking best suggested hand.');
+                };
+            });
+        }
+
+        // ─── PROVABLY FAIR CRYPTOGRAPHIC PROOF MODAL ────────────────────────
+        openFairnessModal() {
+            const st = this.state;
+            if (!st || !st.fairness) return;
+            const f = st.fairness;
+            const body = document.getElementById('fairnessBody');
+
+            if (!f.revealed) {
+                body.innerHTML = `
+                    <p style="font-size:0.86rem;line-height:1.5;color:var(--ink-muted)">
+                        Before a single tile was dealt for <strong>Round ${st.roundNumber}</strong>, the server generated a fresh 256-bit cryptographic seed, ran an unbiased rejection-sampled Fisher-Yates shuffle over all 152 tiles, and locked the entire wall order with the SHA-256 commitment below:
+                    </p>
+                    <div>
+                        <strong style="font-size:0.78rem;text-transform:uppercase;color:var(--ink-muted)">Live Round SHA-256 Wall Commitment</strong>
+                        <div class="hash-box">${f.commitmentHash}</div>
+                    </div>
+                    <p style="font-size:0.82rem;color:var(--emerald-dark)">
+                        ✓ Hidden hands and upcoming wall tiles are never sent to other clients or bots.<br>
+                        ✓ Once this hand finishes, the 256-bit CSPRNG seed &amp; exact 152-tile wall sequence will unlock here so you can mathematically verify zero tampering!
+                    </p>
+                `;
+            } else {
+                const check = E.verifyFairShuffle(f.seed, f.initialWallOrder, f.commitmentHash);
+                const first30 = f.initialWallOrder.slice(0, 30).map(t => E.shortTileLabel(t.code)).join(' • ');
+                body.innerHTML = `
+                    <div class="${check.valid ? 'verify-ok' : 'concealed-badge'}">
+                        ${check.valid
+                            ? '✓ CRYPTOGRAPHIC PROOF VERIFIED! Recomputed Fisher-Yates shuffle & SHA-256 hash match 100%.'
+                            : '✗ Verification mismatch detected.'}
+                    </div>
+                    <div>
+                        <strong style="font-size:0.78rem;text-transform:uppercase;color:var(--ink-muted)">Committed SHA-256 Hash</strong>
+                        <div class="hash-box">${f.commitmentHash}</div>
+                    </div>
+                    <div>
+                        <strong style="font-size:0.78rem;text-transform:uppercase;color:var(--ink-muted)">Revealed 256-bit CSPRNG Seed</strong>
+                        <div class="hash-box">${f.seed}</div>
+                    </div>
+                    <div>
+                        <strong style="font-size:0.78rem;text-transform:uppercase;color:var(--ink-muted)">First 30 Dealt Wall Tiles (of 152)</strong>
+                        <div class="hash-box">${first30} ...</div>
+                    </div>
+                `;
+            }
+            this.openModal('fairnessModal');
+        }
+
+        // ─── ROUND OVER MODAL ───────────────────────────────────────────────
+        openRoundOverModal() {
+            const st = this.state;
+            if (!st) return;
+
+            const title = document.getElementById('roundOverTitle');
+            const sub = document.getElementById('roundOverSubtitle');
+            const body = document.getElementById('roundOverBody');
+
+            if (st.wallGame || !st.winner) {
+                title.textContent = 'Wall Game — Draw';
+                sub.textContent = `Round ${st.roundNumber} ended with 0 tiles left in the wall. East rotates next hand.`;
+            } else {
+                const w = st.winner;
+                title.textContent = `MAHJONG! ${w.name} Wins!`;
+                sub.textContent = w.isSelfPick
+                    ? `Self-Picked from the Wall • ${w.win.section} (${w.win.points} pts${w.win.jokerlessBonus ? ' + 10 Jokerless' : ''}) • +${w.totalWon} pts`
+                    : `Claimed from ${w.discarderName} • ${w.win.section} (${w.win.points} pts${w.win.jokerlessBonus ? ' + 10 Jokerless' : ''}) • +${w.totalWon} pts`;
+            }
+
+            let html = '';
+
+            if (st.winner && st.winner.win) {
+                const segs = st.winner.win.display.map(seg => `<span class="seg-${seg.color}">${seg.text}</span>`).join(' ');
+                html += `<div class="card-line-row pinned">
+                    <div>
+                        <div class="card-line-pattern">${segs}</div>
+                        <div class="card-line-note">${this.esc(st.winner.win.note)}</div>
+                    </div>
+                    <span class="pts-badge">${st.winner.win.effectivePts} base</span>
+                </div>`;
+            }
+
+            // Scoreboard table
+            html += `<table class="score-table">
+                <thead><tr><th>Player</th><th>Wind</th><th>Round</th><th>Total Score</th></tr></thead>
+                <tbody>
+                    ${st.players.map(p => {
+                        const d = st.roundScoreDelta[p.id] || 0;
+                        const cls = d > 0 ? 'score-pos' : (d < 0 ? 'score-neg' : '');
+                        return `<tr>
+                            <td><strong>${this.esc(p.name)}</strong></td>
+                            <td>${p.wind}</td>
+                            <td class="${cls}">${d > 0 ? '+' + d : d}</td>
+                            <td><strong>${p.score}</strong></td>
+                        </tr>`;
+                    }).join('')}
+                </tbody>
+            </table>`;
+
+            // Revealed Hands
+            html += `<div style="display:flex;flex-direction:column;gap:8px">`;
+            for (const p of st.players) {
+                const allTiles = [];
+                for (const m of p.exposed) for (const t of m.tiles) allTiles.push(t);
+                for (const t of E.sortTiles(p.hand || [], 'suit')) allTiles.push(t);
+                html += `
+                    <div class="reveal-row">
+                        <strong style="font-size:0.82rem">${this.esc(p.name)} (${p.wind})</strong>
+                        <div class="reveal-tiles">
+                            ${allTiles.map(t => `<div class="tile-card xs">${T.renderTileSVG(t, this.themeId)}</div>`).join('')}
+                        </div>
+                    </div>
+                `;
+            }
+            html += `</div>`;
+
+            body.innerHTML = html;
+
+            const canDealNext = (this.mode === 'solo') || (this.socket && this.hostId === this.socket.id);
+            const nextBtn = document.getElementById('btnNextRound');
+            nextBtn.classList.toggle('hidden', !canDealNext);
+
+            this.openModal('roundOverModal');
+        }
+
+        esc(str) {
+            return String(str || '').replace(/[&<>"']/g, c => ({
+                '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+            }[c]));
+        }
+    }
+
+    window.addEventListener('DOMContentLoaded', () => {
+        window.mahjApp = new MahjParlorApp();
+    });
+}());
