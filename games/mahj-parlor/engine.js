@@ -1096,6 +1096,7 @@
                 type: 'mahjong',
                 label: 'MAHJONG!',
                 count: 1,
+                patternIds: [win.patternId],
                 win
             });
         }
@@ -1111,20 +1112,20 @@
             // Must leave at least 1 tile to discard after exposing (concealedTiles.length - (size - 1) >= 1)
             if (concealedTiles.length - (size - 1) < 1) continue;
 
-            // Check if at least one OPEN card instantiation supports this exposure alongside existing exposures
+            // Collect all OPEN card pattern IDs that support this exposure alongside existing exposures
             const hypotheticalMeld = { code: discardTile.code, count: size, tiles: [] };
             const nextExposed = (exposedMelds || []).concat([hypotheticalMeld]);
-            let cardSupports = false;
+            const supportedPatterns = new Set();
             for (const inst of COMPILED_INSTANTIATIONS) {
                 if (inst.pattern.concealed) continue;
+                if (supportedPatterns.has(inst.patternId)) continue;
                 if (matchExposedMeldsToInst(nextExposed, inst)) {
-                    cardSupports = true;
-                    break;
+                    supportedPatterns.add(inst.patternId);
                 }
             }
-            if (!cardSupports) continue;
+            if (supportedPatterns.size === 0) continue;
 
-            // Prefer using as many natural tiles as possible (player can also choose joker combos, we offer optimal natural-first)
+            // Prefer using as many natural tiles as possible
             const neededFromHand = size - 1;
             const natUse = Math.min(matchingNaturals.length, neededFromHand);
             const jkrUse = neededFromHand - natUse;
@@ -1134,7 +1135,8 @@
                 code: discardTile.code,
                 count: size,
                 naturalsUsed: natUse,
-                jokersUsed: jkrUse
+                jokersUsed: jkrUse,
+                patternIds: Array.from(supportedPatterns)
             });
         }
 
@@ -1373,6 +1375,7 @@
             }
             this.seatCount = players.length;
             this.charlestonMode = opts.charlestonMode || 'full';
+            this.holdTimerMode = ['30s', 'off', '12s'].includes(opts.holdTimerMode) ? opts.holdTimerMode : '30s';
             this.roundNumber = opts.roundNumber || 1;
             this.scores = Object.assign({}, opts.scores || {});
             for (const p of players) {
@@ -1417,8 +1420,9 @@
             this.wallGame = false;
             this.roundScoreDelta = {};
 
-            // Claim window state
-            this.pendingDiscard = null; // { seat, tile, eligibleSeats, responses: { seat: { type } } }
+            // Claim window & manual Hold state
+            this.pendingDiscard = null; // { seat, tile, eligible, responses, openedAt, heldBy, heldAt }
+            this.tableHold = null;      // { seat, name, heldAt } when a player pauses table to think
 
             // Charleston setup
             this.charlestonSteps = buildCharlestonSteps(this.seatCount, this.charlestonMode);
@@ -1700,12 +1704,49 @@
                     tile,
                     eligible,
                     responses: {},
-                    openedAt: Date.now()
+                    openedAt: Date.now(),
+                    heldBy: null,
+                    heldAt: null
                 };
             } else {
                 this._advanceTurnAfterNoClaim(seat);
             }
             return { ok: true, tile };
+        }
+
+        holdTable(seat) {
+            if (this.phase === 'round_over') return { ok: false, error: 'Round is over.' };
+            const p = this.players[seat];
+            if (!p) return { ok: false, error: 'Invalid seat.' };
+
+            if (this.phase === 'claim_window' && this.pendingDiscard) {
+                this.pendingDiscard.heldBy = seat;
+                this.pendingDiscard.heldAt = Date.now();
+                this.log(`${p.name} called HOLD!${this.holdTimerMode === 'off' ? ' (No timer)' : ' (30s)'}`);
+                return { ok: true, mode: 'claim_hold' };
+            }
+
+            this.tableHold = { seat, name: p.name, heldAt: Date.now() };
+            this.log(`${p.name} called HOLD!${this.holdTimerMode === 'off' ? ' (No timer)' : ' (30s)'}`);
+            return { ok: true, mode: 'table_hold' };
+        }
+
+        releaseHold(seat) {
+            if (this.tableHold && (seat === null || this.tableHold.seat === seat)) {
+                const who = this.tableHold.name;
+                this.tableHold = null;
+                this.log(`${who} released Hold.`);
+                return { ok: true };
+            }
+            if (this.phase === 'claim_window' && this.pendingDiscard && this.pendingDiscard.heldBy !== null) {
+                if (seat === null || this.pendingDiscard.heldBy === seat) {
+                    this.pendingDiscard.heldBy = null;
+                    this.pendingDiscard.heldAt = null;
+                    this.pendingDiscard.openedAt = Date.now();
+                    return { ok: true };
+                }
+            }
+            return { ok: false, error: 'No active hold to release.' };
         }
 
         submitClaim(seat, claimType) {
@@ -1882,6 +1923,7 @@
         // ─── BOT DRIVER (Runs one step for bots cleanly) ────────────────────
         stepBots() {
             if (this.phase === 'round_over') return false;
+            if (this.tableHold) return false; // Respect active player HOLD!
             let acted = false;
 
             if (this.phase === 'charleston') {
@@ -2027,8 +2069,14 @@
                     tile: this.pendingDiscard.tile,
                     myClaims: myLegalClaims,
                     mySubmitted: myClaimSubmitted,
-                    openedAt: this.pendingDiscard.openedAt
+                    openedAt: this.pendingDiscard.openedAt,
+                    heldBy: this.pendingDiscard.heldBy,
+                    heldByName: this.pendingDiscard.heldBy !== null && this.players[this.pendingDiscard.heldBy]
+                        ? this.players[this.pendingDiscard.heldBy].name : null,
+                    heldAt: this.pendingDiscard.heldAt
                 } : null,
+                holdTimerMode: this.holdTimerMode,
+                tableHold: this.tableHold,
                 myCanDeclareMahjong,
                 myJokerSwaps,
                 winner: this.winner,

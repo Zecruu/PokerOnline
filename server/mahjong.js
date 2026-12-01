@@ -11,8 +11,15 @@
 const crypto = require('crypto');
 const MahjEngine = require('../games/mahj-parlor/engine');
 
-const CLAIM_TIMEOUT_MS = 12000;
+const HOLD_TIMER_MS = 30000;
+const FAST_CLAIM_MS = 12000;
 const BOT_STEP_DELAY_MS = 700;
+
+function getClaimTimeoutMs(mode, isHeld) {
+    if (mode === 'off') return 0; // 0 = No timer (unlimited)
+    if (isHeld) return HOLD_TIMER_MS;
+    return mode === '12s' ? FAST_CLAIM_MS : HOLD_TIMER_MS;
+}
 
 function generateRoomCode(existingRooms) {
     const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -38,6 +45,10 @@ function registerMahjongHandlers(io) {
             clearTimeout(room.claimTimer);
             room.claimTimer = null;
         }
+        if (room.holdTimer) {
+            clearTimeout(room.holdTimer);
+            room.holdTimer = null;
+        }
     }
 
     function lobbyPayload(room) {
@@ -61,6 +72,9 @@ function registerMahjongHandlers(io) {
 
     function emitGameState(room) {
         if (!room.game) return;
+        const holdMode = room.settings.holdTimerMode || '30s';
+        const isHeld = !!(room.game.pendingDiscard && room.game.pendingDiscard.heldBy !== null);
+        const claimTimeoutMs = getClaimTimeoutMs(holdMode, isHeld);
         for (const p of room.game.players) {
             if (p.isBot) continue;
             const sock = io.sockets.sockets.get(p.id);
@@ -69,7 +83,8 @@ function registerMahjongHandlers(io) {
                     roomCode: room.code,
                     hostId: room.hostId,
                     settings: room.settings,
-                    claimTimeoutMs: CLAIM_TIMEOUT_MS,
+                    claimTimeoutMs,
+                    holdDurationMs: holdMode === 'off' ? 0 : HOLD_TIMER_MS,
                     state: room.game.getViewForPlayer(p.seat)
                 });
             }
@@ -81,6 +96,23 @@ function registerMahjongHandlers(io) {
         clearRoomTimers(room);
         const game = room.game;
         if (!game || game.phase === 'round_over') return;
+
+        const holdMode = room.settings.holdTimerMode || '30s';
+
+        // 0. If a player activated Table Hold, pause bots (and auto-release after 30s if timed)
+        if (game.tableHold) {
+            if (holdMode !== 'off') {
+                const elapsed = Date.now() - game.tableHold.heldAt;
+                const remaining = Math.max(250, HOLD_TIMER_MS - elapsed);
+                room.holdTimer = setTimeout(() => {
+                    room.holdTimer = null;
+                    if (!rooms[room.code] || !room.game || !room.game.tableHold) return;
+                    room.game.releaseHold(null);
+                    emitGameState(room);
+                }, remaining);
+            }
+            return;
+        }
 
         // 1. Check if bots need to act
         let botNeedsTurn = false;
@@ -116,10 +148,13 @@ function registerMahjongHandlers(io) {
             }, BOT_STEP_DELAY_MS);
         }
 
-        // 2. Claim window expiration timer (for human players who don't click Pass/Claim in time)
-        if (game.phase === 'claim_window' && game.pendingDiscard) {
-            const elapsed = Date.now() - game.pendingDiscard.openedAt;
-            const remaining = Math.max(250, CLAIM_TIMEOUT_MS - elapsed);
+        // 2. Claim window expiration timer (skipped completely when holdTimerMode === 'off'!)
+        if (game.phase === 'claim_window' && game.pendingDiscard && holdMode !== 'off') {
+            const isHeld = game.pendingDiscard.heldBy !== null;
+            const timeoutMs = getClaimTimeoutMs(holdMode, isHeld);
+            const startTime = isHeld ? game.pendingDiscard.heldAt : game.pendingDiscard.openedAt;
+            const elapsed = Date.now() - startTime;
+            const remaining = Math.max(250, timeoutMs - elapsed);
             room.claimTimer = setTimeout(() => {
                 room.claimTimer = null;
                 if (!rooms[room.code] || !room.game || room.game.phase !== 'claim_window') return;
@@ -170,6 +205,7 @@ function registerMahjongHandlers(io) {
         room.game = new MahjEngine.MahjGame({
             players: seats,
             charlestonMode: room.settings.charlestonMode || 'full',
+            holdTimerMode: room.settings.holdTimerMode || '30s',
             roundNumber,
             dealerSeat,
             scores
@@ -235,6 +271,7 @@ function registerMahjongHandlers(io) {
             const targetSeats = [2, 3, 4].includes(Number(data && data.targetSeats)) ? Number(data.targetSeats) : 4;
             const fillWithBots = !!(data && data.fillWithBots);
             const charlestonMode = ['full', 'quick', 'off'].includes(data && data.charlestonMode) ? data.charlestonMode : 'full';
+            const holdTimerMode = ['30s', 'off', '12s'].includes(data && data.holdTimerMode) ? data.holdTimerMode : '30s';
             const isPublic = !!(data && data.isPublic);
 
             const code = generateRoomCode(rooms);
@@ -243,11 +280,12 @@ function registerMahjongHandlers(io) {
                 hostId: socket.id,
                 isPublic,
                 status: 'lobby',
-                settings: { targetSeats, fillWithBots, charlestonMode },
+                settings: { targetSeats, fillWithBots, charlestonMode, holdTimerMode },
                 lobbyPlayers: [{ id: socket.id, name }],
                 game: null,
                 botTimer: null,
-                claimTimer: null
+                claimTimer: null,
+                holdTimer: null
             };
             rooms[code] = room;
             socket.join(`mahj:${code}`);
@@ -331,12 +369,14 @@ function registerMahjongHandlers(io) {
                 settings: {
                     targetSeats,
                     fillWithBots: false,
-                    charlestonMode: 'quick'
+                    charlestonMode: 'quick',
+                    holdTimerMode: '30s'
                 },
                 lobbyPlayers: [{ id: socket.id, name }],
                 game: null,
                 botTimer: null,
-                claimTimer: null
+                claimTimer: null,
+                holdTimer: null
             };
             rooms[code] = room;
             socket.join(`mahj:${code}`);
@@ -360,6 +400,9 @@ function registerMahjongHandlers(io) {
             }
             if (['full', 'quick', 'off'].includes(data && data.charlestonMode)) {
                 room.settings.charlestonMode = data.charlestonMode;
+            }
+            if (['30s', 'off', '12s'].includes(data && data.holdTimerMode)) {
+                room.settings.holdTimerMode = data.holdTimerMode;
             }
             emitLobby(room);
         });
@@ -452,6 +495,28 @@ function registerMahjongHandlers(io) {
             const seat = room.game.getSeatByPlayerId(socket.id);
             if (seat === -1) return;
             const res = room.game.submitClaim(seat, data && data.type);
+            if (!res.ok) socket.emit('mahj:error', res);
+            else emitGameState(room);
+            if (typeof ack === 'function') ack(res);
+        });
+
+        socket.on('mahj:hold', (_, ack) => {
+            const room = findSocketRoom(socket);
+            if (!room || !room.game) return;
+            const seat = room.game.getSeatByPlayerId(socket.id);
+            if (seat === -1) return;
+            const res = room.game.holdTable(seat);
+            if (!res.ok) socket.emit('mahj:error', res);
+            else emitGameState(room);
+            if (typeof ack === 'function') ack(res);
+        });
+
+        socket.on('mahj:releaseHold', (_, ack) => {
+            const room = findSocketRoom(socket);
+            if (!room || !room.game) return;
+            const seat = room.game.getSeatByPlayerId(socket.id);
+            if (seat === -1) return;
+            const res = room.game.releaseHold(seat);
             if (!res.ok) socket.emit('mahj:error', res);
             else emitGameState(room);
             if (typeof ack === 'function') ack(res);

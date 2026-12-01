@@ -21,8 +21,10 @@
 
             // Current sanitized state view (identical shape for online & solo!)
             this.state = null;
-            this.claimTimeoutMs = 12000;
+            this.claimTimeoutMs = 30000;
+            this.holdDurationMs = 30000;
             this.claimTickTimer = null;
+            this.soloHoldTimer = null;
 
             // UI state
             this.themeId = localStorage.getItem('mahj_theme') || 'porcelain';
@@ -31,7 +33,8 @@
             this.dragState = null;  // active pointer drag-and-drop state
             this.selectedUids = []; // 1 tile in play_discard, up to 3 in charleston/courtesy
             this.blindCount = 0;
-            this.pinnedPatternId = null; // null = auto-track #1 closest suggested hand
+            this.pinnedPatternId = null; // Explicitly committed pattern ID — NEVER auto-swaps!
+            this.showOffPinClaims = false; // Unlocked on current discard when player taps Hold / Other Calls
             this.cardFilter = 'ALL';
             this.lastPhaseKey = '';
             this.lastDiscardCount = 0;
@@ -168,6 +171,9 @@
             document.getElementById('lobbyCharlestonSelect').addEventListener('change', e => {
                 this.emitLobbySetting({ charlestonMode: e.target.value });
             });
+            document.getElementById('lobbyHoldTimerSelect').addEventListener('change', e => {
+                this.emitLobbySetting({ holdTimerMode: e.target.value });
+            });
 
             // Top bar & Modals
             document.getElementById('btnExitGame').addEventListener('click', () => this.leaveGame());
@@ -197,7 +203,13 @@
                 });
             });
 
-            // Rack controls
+            // Rack & Pinned Line controls
+            document.getElementById('btnUnpinLine').addEventListener('click', () => {
+                this.pinnedPatternId = null;
+                this.renderGame();
+                this.showToast('Unpinned line — tap Pin on any Best Line or from the 2026 Card.');
+            });
+            document.getElementById('btnManualHold').addEventListener('click', () => this.toggleManualHold());
             document.getElementById('btnSortSuit').addEventListener('click', () => {
                 this.sortMode = 'suit';
                 this.customOrder = [];
@@ -287,7 +299,8 @@
                 this.mode = 'online';
                 this.roomCode = payload.roomCode;
                 this.hostId = payload.hostId;
-                this.claimTimeoutMs = payload.claimTimeoutMs || 12000;
+                this.claimTimeoutMs = typeof payload.claimTimeoutMs === 'number' ? payload.claimTimeoutMs : 30000;
+                this.holdDurationMs = typeof payload.holdDurationMs === 'number' ? payload.holdDurationMs : 30000;
                 this.onStateReceived(payload.state);
             });
 
@@ -306,6 +319,7 @@
                 targetSeats: this.createSeats,
                 fillWithBots: document.getElementById('createFillBots').checked,
                 charlestonMode: 'full',
+                holdTimerMode: document.getElementById('createHoldTimerSelect').value,
                 isPublic: false
             });
         }
@@ -405,6 +419,7 @@
                 });
                 document.getElementById('lobbyFillBots').checked = fillBots;
                 document.getElementById('lobbyCharlestonSelect').value = lobby.settings.charlestonMode;
+                document.getElementById('lobbyHoldTimerSelect').value = lobby.settings.holdTimerMode || '30s';
             }
 
             const canStart = isHost && (fillBots ? (target >= 2) : (humans >= 2));
@@ -428,6 +443,9 @@
 
             const seatCount = this.soloSeats;
             const charlestonMode = document.getElementById('soloCharlestonSelect').value;
+            const holdTimerMode = document.getElementById('soloHoldTimerSelect').value;
+            this.holdDurationMs = holdTimerMode === 'off' ? 0 : 30000;
+            this.claimTimeoutMs = holdTimerMode === 'off' ? 0 : (holdTimerMode === '12s' ? 12000 : 30000);
             const players = [{ id: 'human_0', name: this.getPlayerName(), isBot: false }];
             for (let i = 1; i < seatCount; i++) {
                 players.push({
@@ -437,7 +455,7 @@
                 });
             }
 
-            this.soloGame = new E.MahjGame({ players, charlestonMode, roundNumber: 1 });
+            this.soloGame = new E.MahjGame({ players, charlestonMode, holdTimerMode, roundNumber: 1 });
             T.audio.playShuffle();
             this.syncSoloView();
         }
@@ -450,8 +468,35 @@
 
         scheduleSoloBots() {
             clearTimeout(this.soloTimer);
+            clearTimeout(this.soloHoldTimer);
             const g = this.soloGame;
             if (!g || g.phase === 'round_over') return;
+
+            // Respect active Hold in Solo Practice!
+            if (g.tableHold) {
+                if (g.holdTimerMode !== 'off') {
+                    const remaining = Math.max(250, 30000 - (Date.now() - g.tableHold.heldAt));
+                    this.soloHoldTimer = setTimeout(() => {
+                        if (!this.soloGame || !this.soloGame.tableHold) return;
+                        this.soloGame.releaseHold(null);
+                        this.syncSoloView();
+                    }, remaining);
+                }
+                return;
+            }
+
+            // If in claim_window and timed, schedule auto-expire (30s or 12s, or 30s when held)
+            if (g.phase === 'claim_window' && g.pendingDiscard && g.holdTimerMode !== 'off') {
+                const isHeld = g.pendingDiscard.heldBy !== null;
+                const dur = isHeld ? 30000 : (g.holdTimerMode === '12s' ? 12000 : 30000);
+                const start = isHeld ? g.pendingDiscard.heldAt : g.pendingDiscard.openedAt;
+                const remaining = Math.max(250, dur - (Date.now() - start));
+                this.soloHoldTimer = setTimeout(() => {
+                    if (!this.soloGame || this.soloGame.phase !== 'claim_window') return;
+                    this.soloGame.forceExpireClaimWindow();
+                    this.syncSoloView();
+                }, remaining);
+            }
 
             let botNeedsTurn = false;
             if (g.phase === 'charleston') {
@@ -478,6 +523,7 @@
 
         leaveGame() {
             clearTimeout(this.soloTimer);
+            clearTimeout(this.soloHoldTimer);
             clearInterval(this.claimTickTimer);
             this.soloGame = null;
             this.state = null;
@@ -519,6 +565,7 @@
             if (phaseKey !== this.lastPhaseKey) {
                 this.selectedUids = [];
                 this.blindCount = 0;
+                this.showOffPinClaims = false;
                 this.lastPhaseKey = phaseKey;
             }
 
@@ -612,6 +659,37 @@
             }
         }
 
+        callHold() {
+            this.showOffPinClaims = true;
+            T.audio.playClaimChime();
+            if (this.mode === 'solo') {
+                const res = this.soloGame.holdTable(0);
+                if (!res.ok) this.showToast(res.error);
+                else this.syncSoloView();
+            } else {
+                this.socket.emit('mahj:hold');
+            }
+        }
+
+        releaseHold() {
+            if (this.mode === 'solo') {
+                this.soloGame.releaseHold(0);
+                this.syncSoloView();
+            } else {
+                this.socket.emit('mahj:releaseHold');
+            }
+        }
+
+        toggleManualHold() {
+            const st = this.state;
+            if (!st || st.phase === 'round_over') return;
+            if (st.tableHold && st.tableHold.seat === st.viewerSeat) {
+                this.releaseHold();
+            } else {
+                this.callHold();
+            }
+        }
+
         performJokerSwap(swap) {
             T.audio.playClaimChime();
             if (this.mode === 'solo') {
@@ -654,6 +732,7 @@
                 this.soloGame = new E.MahjGame({
                     players: prev.players.map(p => ({ id: p.id, name: p.name, isBot: p.isBot })),
                     charlestonMode: prev.charlestonMode,
+                    holdTimerMode: prev.holdTimerMode,
                     roundNumber: prev.roundNumber + 1,
                     dealerSeat: (prev.dealerSeat + 1) % prev.seatCount,
                     scores: prev.scores
@@ -778,6 +857,51 @@
 
             const curPlayer = st.players[st.currentTurn];
             const isMyTurn = st.currentTurn === st.viewerSeat;
+            const holdTimerOff = st.holdTimerMode === 'off';
+
+            // Update Hold button state in dock
+            const holdBtn = document.getElementById('btnManualHold');
+            if (holdBtn) {
+                const iAmHolding = (st.tableHold && st.tableHold.seat === st.viewerSeat) ||
+                    (st.claimWindow && st.claimWindow.heldBy === st.viewerSeat);
+                holdBtn.classList.toggle('active', !!iAmHolding);
+                holdBtn.textContent = iAmHolding ? '▶ Resume' : (holdTimerOff ? '✋ Hold' : '✋ Hold (30s)');
+                holdBtn.classList.toggle('hidden', st.phase === 'round_over');
+            }
+
+            // Active Table Hold Banner (pauses bots / table while player checks card or arranges rack)
+            if (st.tableHold) {
+                const isMine = st.tableHold.seat === st.viewerSeat;
+                phasePill.textContent = 'TABLE ON HOLD';
+                turnInd.textContent = `${st.tableHold.name} called HOLD`;
+                banner.classList.remove('hidden');
+                banner.innerHTML = `
+                    <div class="action-info">
+                        <h4>✋ HOLD called by ${this.esc(st.tableHold.name)}</h4>
+                        <p id="holdCountdownText">${holdTimerOff ? 'No timer active — take your time.' : '30s remaining...'}</p>
+                    </div>
+                    <div class="action-btns">
+                        ${isMine ? '<button class="primary-btn tiny" id="btnResumeHold">Resume Table</button>' : ''}
+                    </div>
+                    ${!holdTimerOff ? '<div class="claim-timer-bar"><div class="claim-timer-fill" id="claimTimerFill" style="width:100%"></div></div>' : ''}
+                `;
+                if (isMine) {
+                    document.getElementById('btnResumeHold').onclick = () => this.releaseHold();
+                }
+                if (!holdTimerOff) {
+                    const startAt = st.tableHold.heldAt || Date.now();
+                    const updateHoldTick = () => {
+                        const remMs = Math.max(0, 30000 - (Date.now() - startAt));
+                        const fill = document.getElementById('claimTimerFill');
+                        const txt = document.getElementById('holdCountdownText');
+                        if (fill) fill.style.width = `${(remMs / 30000) * 100}%`;
+                        if (txt) txt.textContent = `${Math.ceil(remMs / 1000)}s remaining — rearrange tiles or check 2026 Card.`;
+                    };
+                    updateHoldTick();
+                    this.claimTickTimer = setInterval(updateHoldTick, 200);
+                }
+                return;
+            }
 
             if (st.phase === 'charleston' && st.charleston) {
                 const ch = st.charleston;
@@ -854,43 +978,96 @@
             if (st.phase === 'claim_window' && st.claimWindow) {
                 const cw = st.claimWindow;
                 const discarder = st.players[cw.discarderSeat];
-                phasePill.textContent = 'CLAIM WINDOW';
+                const isHeld = cw.heldBy !== null;
+                phasePill.textContent = isHeld ? `HOLD BY ${(cw.heldByName || 'PLAYER').toUpperCase()}` : 'CLAIM WINDOW';
                 turnInd.textContent = `${discarder.name} discarded ${E.tileLabel(cw.tile.code)}`;
 
                 if (cw.myClaims.length > 0 && !cw.mySubmitted) {
+                    // Smart Pinned-Line Filter:
+                    // - Mahjong ALWAYS appears immediately.
+                    // - When a line is pinned, exposure helpers ONLY show claims matching your pinned line
+                    //   unless you tap Hold / Other Calls to pause and pivot!
+                    const hasPin = !!this.pinnedPatternId;
+                    const primaryClaims = [];
+                    const offPinClaims = [];
+
+                    for (const c of cw.myClaims) {
+                        if (c.type === 'mahjong') {
+                            primaryClaims.push({ ...c, matchesPin: true });
+                        } else if (!hasPin || (c.patternIds && c.patternIds.includes(this.pinnedPatternId))) {
+                            primaryClaims.push({ ...c, matchesPin: hasPin });
+                        } else {
+                            offPinClaims.push(c);
+                        }
+                    }
+
+                    const showAllNow = this.showOffPinClaims || (isHeld && cw.heldBy === st.viewerSeat);
+                    const visibleClaims = showAllNow ? primaryClaims.concat(offPinClaims) : primaryClaims;
+
                     banner.classList.remove('hidden');
-                    const btnsHtml = cw.myClaims.map(c => {
+                    const btnsHtml = visibleClaims.map(c => {
                         const cls = c.type === 'mahjong' ? 'mahjong-btn' : 'primary-btn tiny';
-                        return `<button class="${cls}" data-claim="${c.type}">${this.esc(c.label)}</button>`;
+                        const tag = (c.type !== 'mahjong' && c.matchesPin) ? ' (Pinned ✓)' : '';
+                        return `<button class="${cls}" data-claim="${c.type}">${this.esc(c.label + tag)}</button>`;
                     }).join('');
+
+                    const holdLabel = holdTimerOff ? '✋ Hold (No Timer)' : '✋ Hold (30s)';
+                    const showHoldBtn = !isHeld || cw.heldBy !== st.viewerSeat;
+                    const showOtherBtn = !showAllNow && offPinClaims.length > 0;
+
+                    const subText = (visibleClaims.length === 0 && offPinClaims.length > 0)
+                        ? `Doesn't match your Pinned Line — tap <strong>Hold</strong> to pause and view ${offPinClaims.length} other call(s), or Pass.`
+                        : `Discarded by ${this.esc(discarder.name)}${isHeld ? ` • Held by ${this.esc(cw.heldByName)}` : ''}`;
 
                     banner.innerHTML = `
                         <div class="action-info">
                             <div class="tile-card sm latest-discard">${T.renderTileSVG(cw.tile, this.themeId)}</div>
                             <div>
                                 <h4>Call ${E.tileLabel(cw.tile.code)}?</h4>
-                                <p>Discarded by ${this.esc(discarder.name)}</p>
+                                <p id="claimSubText">${subText}</p>
                             </div>
                         </div>
                         <div class="action-btns">
                             ${btnsHtml}
+                            ${showHoldBtn ? `<button class="hold-btn" id="btnClaimHold">${holdLabel}</button>` : ''}
+                            ${showOtherBtn && !showHoldBtn ? `<button class="tiny-btn" style="color:#1b2824;border-color:#b8aa90" id="btnRevealOffPin">Other Calls (${offPinClaims.length})</button>` : ''}
                             <button class="secondary-btn" style="padding:6px 12px;font-size:0.8rem" data-claim="pass">Pass</button>
                         </div>
-                        ${this.mode === 'online' ? '<div class="claim-timer-bar"><div class="claim-timer-fill" id="claimTimerFill" style="width:100%"></div></div>' : ''}
+                        ${!holdTimerOff ? '<div class="claim-timer-bar"><div class="claim-timer-fill" id="claimTimerFill" style="width:100%"></div></div>' : ''}
                     `;
                     banner.querySelectorAll('[data-claim]').forEach(btn => {
                         btn.onclick = () => this.sendClaim(btn.dataset.claim);
                     });
+                    const holdEl = document.getElementById('btnClaimHold');
+                    if (holdEl) holdEl.onclick = () => this.callHold();
+                    const revEl = document.getElementById('btnRevealOffPin');
+                    if (revEl) {
+                        revEl.onclick = () => {
+                            this.showOffPinClaims = true;
+                            this.renderPhaseAndBanner(st);
+                        };
+                    }
 
-                    if (this.mode === 'online') {
-                        const openedAt = cw.openedAt || Date.now();
-                        this.claimTickTimer = setInterval(() => {
+                    if (!holdTimerOff) {
+                        const durMs = isHeld ? 30000 : (st.holdTimerMode === '12s' ? 12000 : 30000);
+                        const startAt = isHeld ? (cw.heldAt || Date.now()) : (cw.openedAt || Date.now());
+                        const updateClaimBar = () => {
                             const fill = document.getElementById('claimTimerFill');
                             if (!fill) return;
-                            const pct = Math.max(0, 100 - ((Date.now() - openedAt) / this.claimTimeoutMs) * 100);
-                            fill.style.width = `${pct}%`;
-                        }, 150);
+                            const rem = Math.max(0, durMs - (Date.now() - startAt));
+                            fill.style.width = `${(rem / durMs) * 100}%`;
+                        };
+                        updateClaimBar();
+                        this.claimTickTimer = setInterval(updateClaimBar, 150);
                     }
+                } else if (isHeld) {
+                    banner.classList.remove('hidden');
+                    banner.innerHTML = `
+                        <div class="action-info">
+                            <h4>✋ ${this.esc(cw.heldByName)} called HOLD on ${E.tileLabel(cw.tile.code)}</h4>
+                            <p>${holdTimerOff ? 'Waiting for player to decide (No timer).' : 'Waiting (up to 30s)...'}</p>
+                        </div>
+                    `;
                 }
                 return;
             }
@@ -975,63 +1152,84 @@
 
         renderSuggestionsAndBlueprint(me) {
             const topHands = E.evaluateBestHands(me.hand || [], me.exposed || [], 5);
-            let activeHand = this.pinnedPatternId
-                ? E.evaluateSpecificPattern(this.pinnedPatternId, me.hand || [], me.exposed || [])
-                : null;
-            if (!activeHand) activeHand = topHands[0] || null;
 
-            const badge = document.getElementById('pinnedBadge');
             const title = document.getElementById('pinnedTitle');
             const patInline = document.getElementById('pinnedPatternText');
             const away = document.getElementById('pinnedAway');
             const slotsEl = document.getElementById('pinnedSlots');
-            const switchersEl = document.getElementById('quickLineSwitchers');
+            const unpinBtn = document.getElementById('btnUnpinLine');
 
-            if (!activeHand) {
-                badge.textContent = 'Hand';
-                badge.classList.remove('is-pinned');
-                title.textContent = 'No compatible line';
+            // ROW 1: Committed Pinned Line — NEVER auto-swaps!
+            if (!this.pinnedPatternId) {
+                title.textContent = 'No line pinned yet';
+                patInline.classList.add('hidden');
                 patInline.innerHTML = '';
-                away.textContent = '--';
-                slotsEl.innerHTML = '';
+                away.classList.add('hidden');
+                unpinBtn.classList.add('hidden');
+                slotsEl.innerHTML = '<span class="pinned-empty-hint">Tap <strong>Pin</strong> on any Best Line below or open the <strong>2026 Card</strong> to commit to a hand. Your pinned line will stay locked and never auto-swap.</span>';
             } else {
-                const isExplicitPin = !!this.pinnedPatternId;
-                badge.textContent = isExplicitPin ? 'PINNED LINE' : 'BEST MATCH';
-                badge.classList.toggle('is-pinned', isExplicitPin);
-                title.textContent = `${activeHand.section} (${activeHand.points} pts${activeHand.concealed ? ' • Concealed' : ''})`;
-                patInline.innerHTML = activeHand.display
-                    .map(seg => `<span class="seg-${seg.color}">${seg.text}</span>`)
-                    .join('');
-                away.textContent = activeHand.missing === 0 ? '★ MAHJONG!' : `${activeHand.missing} away`;
+                const pinnedEval = E.evaluateSpecificPattern(this.pinnedPatternId, me.hand || [], me.exposed || []);
+                const rawPat = E.PARLOR_CARD.find(p => p.id === this.pinnedPatternId);
+                unpinBtn.classList.remove('hidden');
 
-                slotsEl.innerHTML = activeHand.slots.map(s => {
-                    const label = this.blueprintChipLabel(s.code);
-                    const suitCls = this.blueprintSuitClass(s.code);
-                    let chips = '';
-                    for (let i = 0; i < s.naturalHave; i++) {
-                        chips += `<span class="bp-chip have ${suitCls}">${label} ✓</span>`;
-                    }
-                    for (let i = 0; i < s.jokersUsed; i++) {
-                        chips += `<span class="bp-chip joker">★ JKR</span>`;
-                    }
-                    for (let i = 0; i < s.missing; i++) {
-                        chips += `<span class="bp-chip need ${suitCls}">${label}</span>`;
-                    }
-                    return `<span class="bp-group">${chips}</span>`;
-                }).join('');
+                if (pinnedEval) {
+                    title.textContent = `${pinnedEval.section} (${pinnedEval.points} pts${pinnedEval.concealed ? ' • Concealed' : ''})`;
+                    patInline.classList.remove('hidden');
+                    patInline.innerHTML = pinnedEval.display
+                        .map(seg => `<span class="seg-${seg.color}">${seg.text}</span>`)
+                        .join('');
+                    away.classList.remove('hidden');
+                    away.textContent = pinnedEval.missing === 0 ? '★ MAHJONG!' : `${pinnedEval.missing} away`;
+
+                    slotsEl.innerHTML = pinnedEval.slots.map(s => {
+                        const label = this.blueprintChipLabel(s.code);
+                        const suitCls = this.blueprintSuitClass(s.code);
+                        let chips = '';
+                        for (let i = 0; i < s.naturalHave; i++) {
+                            chips += `<span class="bp-chip have ${suitCls}">${label} ✓</span>`;
+                        }
+                        for (let i = 0; i < s.jokersUsed; i++) {
+                            chips += `<span class="bp-chip joker">★ JKR</span>`;
+                        }
+                        for (let i = 0; i < s.missing; i++) {
+                            chips += `<span class="bp-chip need ${suitCls}">${label}</span>`;
+                        }
+                        return `<span class="bp-group">${chips}</span>`;
+                    }).join('');
+                } else if (rawPat) {
+                    // Keep showing their committed line even if exposures made it blocked — NEVER auto-swap!
+                    title.textContent = `${rawPat.section} (${rawPat.points} pts)`;
+                    patInline.classList.remove('hidden');
+                    patInline.innerHTML = rawPat.display
+                        .map(seg => `<span class="seg-${seg.color}">${seg.text}</span>`)
+                        .join('');
+                    away.classList.add('hidden');
+                    slotsEl.innerHTML = '<span class="pinned-warn-hint">Blocked by your current exposures — tap Unpin or pick a Best Line below if you want to pivot.</span>';
+                }
             }
 
-            // Always-visible Top-3 quick-pin pills right in the blueprint bar
-            switchersEl.innerHTML = topHands.slice(0, 3).map((h, idx) => {
-                const isAct = activeHand && activeHand.patternId === h.patternId;
-                return `<button class="quick-line-btn ${isAct ? 'active' : ''}" data-quick-pin="${h.patternId}" title="Pin ${h.section} (${h.missing} away)">#${idx + 1} ${h.section} (${h.missing})</button>`;
+            // ROW 2: Best Lines for your rack (Always visible directly below Pinned Line)
+            const bestListEl = document.getElementById('bestLinesList');
+            bestListEl.innerHTML = topHands.slice(0, 3).map((h, idx) => {
+                const isCommitted = this.pinnedPatternId === h.patternId;
+                const segs = h.display.map(seg => `<span class="seg-${seg.color}">${seg.text}</span>`).join('');
+                return `
+                    <div class="best-line-chip ${isCommitted ? 'is-committed' : ''}">
+                        <span>#${idx + 1} ${h.section}</span>
+                        <span class="best-line-pattern">${segs}</span>
+                        <span class="best-line-away">${h.missing === 0 ? 'WIN!' : `${h.missing} away`}</span>
+                        <button class="best-line-pin-btn ${isCommitted ? 'committed' : ''}" data-pin-best="${h.patternId}">
+                            ${isCommitted ? 'Pinned ✓' : 'Pin'}
+                        </button>
+                    </div>
+                `;
             }).join('');
 
-            switchersEl.querySelectorAll('[data-quick-pin]').forEach(btn => {
+            bestListEl.querySelectorAll('[data-pin-best]').forEach(btn => {
                 btn.onclick = () => {
-                    this.pinnedPatternId = btn.dataset.quickPin;
-                    this.renderSuggestionsAndBlueprint(me);
-                    this.showToast('Pinned line updated!');
+                    this.pinnedPatternId = btn.dataset.pinBest;
+                    this.renderGame();
+                    this.showToast('Committed! Pinned line locked above your rack.');
                 };
             });
         }
@@ -1130,6 +1328,8 @@
         bindTilePointerDrag(cardEl, currentDisplayUids) {
             cardEl.addEventListener('pointerdown', (e) => {
                 if (e.button !== undefined && e.button !== 0) return;
+                e.preventDefault();
+                try { cardEl.setPointerCapture(e.pointerId); } catch (_) {}
                 const uid = cardEl.dataset.uid;
                 const code = cardEl.dataset.code;
                 const startX = e.clientX;
@@ -1141,7 +1341,7 @@
                 const onMove = (ev) => {
                     const dx = ev.clientX - startX;
                     const dy = ev.clientY - startY;
-                    if (!dragging && Math.hypot(dx, dy) >= 8) {
+                    if (!dragging && Math.hypot(dx, dy) >= 6) {
                         dragging = true;
                         cardEl.classList.add('dragging-source');
                         ghost = document.createElement('div');
@@ -1165,21 +1365,21 @@
                     }
                 };
 
-                const cleanup = () => {
-                    window.removeEventListener('pointermove', onMove);
-                    window.removeEventListener('pointerup', onUp);
-                    window.removeEventListener('pointercancel', onCancel);
+                const cleanup = (ev) => {
+                    cardEl.removeEventListener('pointermove', onMove);
+                    cardEl.removeEventListener('pointerup', onUp);
+                    cardEl.removeEventListener('pointercancel', onCancel);
+                    try { if (ev) cardEl.releasePointerCapture(ev.pointerId); } catch (_) {}
                     cardEl.classList.remove('dragging-source');
                     document.querySelectorAll('#myHandRack .tile-card.drop-target').forEach(el => el.classList.remove('drop-target'));
                     if (ghost && ghost.parentNode) ghost.parentNode.removeChild(ghost);
                 };
 
-                const onCancel = () => cleanup();
+                const onCancel = (ev) => cleanup(ev);
 
-                const onUp = () => {
-                    cleanup();
+                const onUp = (ev) => {
+                    cleanup(ev);
                     if (!dragging) {
-                        // Treat as clean tap
                         this.onRackTileClick(uid, code);
                         return;
                     }
@@ -1198,9 +1398,9 @@
                     }
                 };
 
-                window.addEventListener('pointermove', onMove);
-                window.addEventListener('pointerup', onUp);
-                window.addEventListener('pointercancel', onCancel);
+                cardEl.addEventListener('pointermove', onMove);
+                cardEl.addEventListener('pointerup', onUp);
+                cardEl.addEventListener('pointercancel', onCancel);
             });
         }
 

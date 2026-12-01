@@ -47,6 +47,14 @@
               <input type="checkbox" id="createFillBots">
               <span>Fill empty seats with Fair AI Bots</span>
             </label>
+            <div class="select-row">
+              <label for="createHoldTimerSelect">Hold Timer</label>
+              <select id="createHoldTimerSelect">
+                <option value="30s" selected>30s Hold Timer</option>
+                <option value="off">No Timer (Unlimited)</option>
+                <option value="12s">Fast (12s)</option>
+              </select>
+            </div>
             <button id="btnCreateRoom" class="primary-btn full">Create Private Table</button>
             <div class="join-inline">
               <input id="joinCodeInput" type="text" maxlength="6" placeholder="6-LETTER CODE" autocomplete="off">
@@ -83,6 +91,14 @@
                 <option value="full">Full Charleston</option>
                 <option value="quick">Quick Charleston</option>
                 <option value="off">Skip Charleston</option>
+              </select>
+            </div>
+            <div class="select-row">
+              <label for="soloHoldTimerSelect">Hold Timer</label>
+              <select id="soloHoldTimerSelect">
+                <option value="30s" selected>30s Hold Timer</option>
+                <option value="off">No Timer (Unlimited)</option>
+                <option value="12s">Fast (12s)</option>
               </select>
             </div>
             <button id="btnStartSolo" class="secondary-btn full">Start Solo Table</button>
@@ -144,6 +160,14 @@
             <option value="full">Full Charleston</option>
             <option value="quick">Quick Charleston</option>
             <option value="off">Skip Charleston</option>
+          </select>
+        </div>
+        <div class="setting-row">
+          <span>Hold Timer</span>
+          <select id="lobbyHoldTimerSelect">
+            <option value="30s">30s Hold Timer</option>
+            <option value="off">No Timer (Unlimited)</option>
+            <option value="12s">Fast (12s)</option>
           </select>
         </div>
       </div>
@@ -217,21 +241,30 @@
         </div>
       </main>
 
-      <!-- Always-Visible Pinned Hand Blueprint Card -->
-      <section id="pinnedStrip" class="pinned-card">
-        <div class="pinned-top-row">
-          <div class="pinned-meta">
-            <span id="pinnedBadge" class="pinned-badge">Suggested</span>
-            <strong id="pinnedTitle">Analyzing rack...</strong>
-            <span id="pinnedPatternText" class="pinned-pattern-inline"></span>
-            <span id="pinnedAway" class="away-pill">-- away</span>
+      <!-- Two-Section Hand Helper: Committed Pinned Line + Best Lines Below -->
+      <section id="handHelperPanel" class="hand-helper-panel">
+        <!-- Row 1: Committed Pinned Line (NEVER auto-swaps!) -->
+        <div id="pinnedSection" class="pinned-section">
+          <div class="pinned-top-row">
+            <div class="pinned-meta">
+              <span id="pinnedBadge" class="pinned-badge is-pinned">📌 PINNED LINE</span>
+              <strong id="pinnedTitle">No line pinned yet</strong>
+              <span id="pinnedPatternText" class="pinned-pattern-inline hidden"></span>
+              <span id="pinnedAway" class="away-pill hidden">-- away</span>
+            </div>
+            <div class="pinned-actions">
+              <button id="btnUnpinLine" class="tiny-btn hidden">Unpin</button>
+              <button id="btnOpenCardFromStrip" class="tiny-btn">2026 Card</button>
+            </div>
           </div>
-          <div class="pinned-actions">
-            <div id="quickLineSwitchers" class="quick-switchers"></div>
-            <button id="btnOpenCardFromStrip" class="tiny-btn">2026 Card</button>
-          </div>
+          <div id="pinnedSlots" class="pinned-slots"></div>
         </div>
-        <div id="pinnedSlots" class="pinned-slots"></div>
+
+        <!-- Row 2: Best Lines for Your Rack (Always visible directly below Pinned Line) -->
+        <div id="bestLinesSection" class="best-lines-section">
+          <span class="best-lines-label">✨ Best Lines</span>
+          <div id="bestLinesList" class="best-lines-list"></div>
+        </div>
       </section>
 
       <!-- Player Rack & Controls (2-Row Drag-and-Drop Grid) -->
@@ -241,9 +274,10 @@
             <span id="myWindBadge" class="wind-badge">East</span>
             <strong id="myNameLabel">You</strong>
             <span class="score-pill"><span id="myScoreLabel">0</span> pts</span>
-            <span class="drag-hint">Drag tiles to reorder</span>
+            <span class="drag-hint">Hold &amp; drag tiles to sort</span>
           </div>
           <div class="rack-tools">
+            <button id="btnManualHold" class="hold-btn" title="Pause table for 30s (or unlimited if timer is off)">✋ Hold</button>
             <button id="btnSortSuit" class="tiny-btn">Sort Suit</button>
             <button id="btnSortRank" class="tiny-btn">Sort #</button>
             <button id="btnJokerSwap" class="gold-pill tiny hidden">Swap Joker!</button>
