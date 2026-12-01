@@ -1629,6 +1629,7 @@
         drawTile(seat) {
             if (this.phase !== 'play_draw') return { ok: false, error: 'Not in draw phase.' };
             if (seat !== this.currentTurn) return { ok: false, error: 'Not your turn.' };
+            if (this.tableHold && this.tableHold.seat === seat) this.tableHold = null;
             if (this.wall.length === 0) {
                 this._finishWallGame();
                 return { ok: true, wallGame: true };
@@ -1680,6 +1681,7 @@
         discardTile(seat, tileUid) {
             if (this.phase !== 'play_discard') return { ok: false, error: 'Not in discard phase.' };
             if (seat !== this.currentTurn) return { ok: false, error: 'Not your turn.' };
+            if (this.tableHold && this.tableHold.seat === seat) this.tableHold = null;
             const player = this.players[seat];
             const idx = player.hand.findIndex(t => t.uid === tileUid);
             if (idx === -1) return { ok: false, error: 'Tile not in your hand.' };

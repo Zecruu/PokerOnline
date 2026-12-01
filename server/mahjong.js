@@ -258,9 +258,47 @@ function registerMahjongHandlers(io) {
         return { ok: true };
     }
 
-    function findSocketRoom(socket) {
-        const code = socket.data && socket.data.mahjRoom;
+    function findSocketRoom(socket, data) {
+        let code = socket.data && socket.data.mahjRoom;
+        if (!code && data && data.code) {
+            code = String(data.code).trim().toUpperCase();
+        }
         return code ? rooms[code] : null;
+    }
+
+    function resolveRoomAndSeat(socket, data, ack) {
+        const room = findSocketRoom(socket, data);
+        if (!room || !room.game) {
+            const err = { ok: false, error: 'Table session expired or server restarted — click Reconnect or start a new table.' };
+            socket.emit('mahj:error', err);
+            if (typeof ack === 'function') ack(err);
+            return { room: null, seat: -1 };
+        }
+        let tok = socket.data && socket.data.playerToken;
+        if (!tok && data && data.playerToken) {
+            tok = String(data.playerToken).trim();
+        }
+        let seat = tok ? room.game.getSeatByPlayerId(tok) : -1;
+
+        // Auto-reattach socket cleanly if token matches a seat in this room!
+        if (seat !== -1 && (!socket.data.mahjRoom || socket.data.playerToken !== tok)) {
+            const entry = room.lobbyPlayers.find(lp => lp.token === tok);
+            if (entry) {
+                attachSocketToLobbyEntry(room, entry, socket, entry.name);
+            } else {
+                socket.join(`mahj:${room.code}`);
+                socket.data.mahjRoom = room.code;
+                socket.data.playerToken = tok;
+            }
+        }
+
+        if (seat === -1) {
+            const err = { ok: false, error: 'Your seat was not found on this table — try reconnecting with the room code.' };
+            socket.emit('mahj:error', err);
+            if (typeof ack === 'function') ack(err);
+            return { room: null, seat: -1 };
+        }
+        return { room, seat };
     }
 
     function getSocketSeat(room, socket) {
@@ -645,8 +683,7 @@ function registerMahjongHandlers(io) {
         });
 
         socket.on('mahj:charlestonPass', (data, ack) => {
-            const room = findSocketRoom(socket);
-            const seat = getSocketSeat(room, socket);
+            const { room, seat } = resolveRoomAndSeat(socket, data, ack);
             if (seat === -1) return;
             const res = room.game.submitCharlestonPass(seat, data && data.tileUids, data && data.blindCount);
             if (!res.ok) socket.emit('mahj:error', res);
@@ -655,8 +692,7 @@ function registerMahjongHandlers(io) {
         });
 
         socket.on('mahj:charlestonVote', (data, ack) => {
-            const room = findSocketRoom(socket);
-            const seat = getSocketSeat(room, socket);
+            const { room, seat } = resolveRoomAndSeat(socket, data, ack);
             if (seat === -1) return;
             const res = room.game.submitCharlestonVote(seat, !!(data && data.agree));
             if (!res.ok) socket.emit('mahj:error', res);
@@ -665,8 +701,7 @@ function registerMahjongHandlers(io) {
         });
 
         socket.on('mahj:courtesyPass', (data, ack) => {
-            const room = findSocketRoom(socket);
-            const seat = getSocketSeat(room, socket);
+            const { room, seat } = resolveRoomAndSeat(socket, data, ack);
             if (seat === -1) return;
             const res = room.game.submitCourtesyPass(seat, (data && data.tileUids) || []);
             if (!res.ok) socket.emit('mahj:error', res);
@@ -674,9 +709,8 @@ function registerMahjongHandlers(io) {
             if (typeof ack === 'function') ack(res);
         });
 
-        socket.on('mahj:draw', (_, ack) => {
-            const room = findSocketRoom(socket);
-            const seat = getSocketSeat(room, socket);
+        socket.on('mahj:draw', (data, ack) => {
+            const { room, seat } = resolveRoomAndSeat(socket, data, ack);
             if (seat === -1) return;
             const res = room.game.drawTile(seat);
             if (!res.ok) socket.emit('mahj:error', res);
@@ -685,8 +719,7 @@ function registerMahjongHandlers(io) {
         });
 
         socket.on('mahj:discard', (data, ack) => {
-            const room = findSocketRoom(socket);
-            const seat = getSocketSeat(room, socket);
+            const { room, seat } = resolveRoomAndSeat(socket, data, ack);
             if (seat === -1) return;
             const res = room.game.discardTile(seat, data && data.tileUid);
             if (!res.ok) socket.emit('mahj:error', res);
@@ -695,8 +728,7 @@ function registerMahjongHandlers(io) {
         });
 
         socket.on('mahj:claim', (data, ack) => {
-            const room = findSocketRoom(socket);
-            const seat = getSocketSeat(room, socket);
+            const { room, seat } = resolveRoomAndSeat(socket, data, ack);
             if (seat === -1) return;
             const res = room.game.submitClaim(seat, data && data.type);
             if (!res.ok) socket.emit('mahj:error', res);
@@ -704,9 +736,8 @@ function registerMahjongHandlers(io) {
             if (typeof ack === 'function') ack(res);
         });
 
-        socket.on('mahj:hold', (_, ack) => {
-            const room = findSocketRoom(socket);
-            const seat = getSocketSeat(room, socket);
+        socket.on('mahj:hold', (data, ack) => {
+            const { room, seat } = resolveRoomAndSeat(socket, data, ack);
             if (seat === -1) return;
             const res = room.game.holdTable(seat);
             if (!res.ok) socket.emit('mahj:error', res);
@@ -714,9 +745,8 @@ function registerMahjongHandlers(io) {
             if (typeof ack === 'function') ack(res);
         });
 
-        socket.on('mahj:releaseHold', (_, ack) => {
-            const room = findSocketRoom(socket);
-            const seat = getSocketSeat(room, socket);
+        socket.on('mahj:releaseHold', (data, ack) => {
+            const { room, seat } = resolveRoomAndSeat(socket, data, ack);
             if (seat === -1) return;
             const res = room.game.releaseHold(seat);
             if (!res.ok) socket.emit('mahj:error', res);
@@ -725,8 +755,7 @@ function registerMahjongHandlers(io) {
         });
 
         socket.on('mahj:jokerSwap', (data, ack) => {
-            const room = findSocketRoom(socket);
-            const seat = getSocketSeat(room, socket);
+            const { room, seat } = resolveRoomAndSeat(socket, data, ack);
             if (seat === -1) return;
             const res = room.game.swapJoker(
                 seat,
@@ -739,9 +768,8 @@ function registerMahjongHandlers(io) {
             if (typeof ack === 'function') ack(res);
         });
 
-        socket.on('mahj:declareMahjong', (_, ack) => {
-            const room = findSocketRoom(socket);
-            const seat = getSocketSeat(room, socket);
+        socket.on('mahj:declareMahjong', (data, ack) => {
+            const { room, seat } = resolveRoomAndSeat(socket, data, ack);
             if (seat === -1) return;
             const res = room.game.declareSelfMahjong(seat);
             if (!res.ok) socket.emit('mahj:error', res);

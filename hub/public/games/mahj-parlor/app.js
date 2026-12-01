@@ -706,6 +706,23 @@
             }
         }
 
+        emitOnline(event, payload, ack) {
+            if (!this.socket) {
+                this.showToast('Not connected to server — try reconnecting.');
+                return;
+            }
+            const body = Object.assign({
+                code: this.roomCode,
+                playerToken: this.playerToken
+            }, payload || {});
+            this.socket.emit(event, body, (res) => {
+                if (res && res.ok === false && res.error) {
+                    this.showToast(res.error);
+                }
+                if (typeof ack === 'function') ack(res);
+            });
+        }
+
         // ─── PLAYER ACTIONS (DISPATCH TO ONLINE OR SOLO) ────────────────────
         sendCharlestonPass() {
             const st = this.state;
@@ -721,7 +738,7 @@
                 if (!res.ok) this.showToast(res.error);
                 else { this.selectedUids = []; this.blindCount = 0; this.syncSoloView(); }
             } else {
-                this.socket.emit('mahj:charlestonPass', {
+                this.emitOnline('mahj:charlestonPass', {
                     tileUids: this.selectedUids.slice(),
                     blindCount: this.blindCount
                 });
@@ -733,7 +750,7 @@
                 this.soloGame.submitCharlestonVote(0, agree);
                 this.syncSoloView();
             } else {
-                this.socket.emit('mahj:charlestonVote', { agree });
+                this.emitOnline('mahj:charlestonVote', { agree });
             }
         }
 
@@ -744,7 +761,7 @@
                 if (!res.ok) this.showToast(res.error);
                 else { this.selectedUids = []; this.syncSoloView(); }
             } else {
-                this.socket.emit('mahj:courtesyPass', { tileUids: this.selectedUids.slice() });
+                this.emitOnline('mahj:courtesyPass', { tileUids: this.selectedUids.slice() });
             }
         }
 
@@ -755,14 +772,19 @@
                 if (!res.ok) this.showToast(res.error);
                 else this.syncSoloView();
             } else {
-                this.socket.emit('mahj:draw');
+                this.emitOnline('mahj:draw');
             }
         }
 
         discardSelectedTile(explicitUid) {
-            const uid = explicitUid || this.selectedUids[0];
+            const uid = (typeof explicitUid === 'string' && explicitUid) ? explicitUid : this.selectedUids[0];
             if (!uid) {
                 this.showToast('Tap a tile in your rack to select it first.');
+                return;
+            }
+            const st = this.state;
+            if (!st || st.phase !== 'play_discard' || st.currentTurn !== st.viewerSeat) {
+                this.showToast(st && st.phase === 'play_draw' ? 'Draw a tile from the wall first!' : 'Not your turn to discard.');
                 return;
             }
             T.audio.playTileClick(820);
@@ -771,7 +793,11 @@
                 if (!res.ok) this.showToast(res.error);
                 else { this.selectedUids = []; this.syncSoloView(); }
             } else {
-                this.socket.emit('mahj:discard', { tileUid: uid });
+                this.emitOnline('mahj:discard', { tileUid: uid }, (res) => {
+                    if (res && res.ok) {
+                        this.selectedUids = [];
+                    }
+                });
             }
         }
 
@@ -782,7 +808,7 @@
                 if (!res.ok) this.showToast(res.error);
                 else this.syncSoloView();
             } else {
-                this.socket.emit('mahj:claim', { type });
+                this.emitOnline('mahj:claim', { type });
             }
         }
 
@@ -794,7 +820,7 @@
                 if (!res.ok) this.showToast(res.error);
                 else this.syncSoloView();
             } else {
-                this.socket.emit('mahj:hold');
+                this.emitOnline('mahj:hold');
             }
         }
 
@@ -803,7 +829,7 @@
                 this.soloGame.releaseHold(0);
                 this.syncSoloView();
             } else {
-                this.socket.emit('mahj:releaseHold');
+                this.emitOnline('mahj:releaseHold');
             }
         }
 
@@ -824,7 +850,7 @@
                 if (!res.ok) this.showToast(res.error);
                 else this.syncSoloView();
             } else {
-                this.socket.emit('mahj:jokerSwap', {
+                this.emitOnline('mahj:jokerSwap', {
                     targetSeat: swap.targetSeat,
                     meldIndex: swap.meldIndex,
                     naturalTileUid: swap.naturalTileUid
@@ -845,7 +871,7 @@
                 if (!res.ok) this.showToast(res.error);
                 else this.syncSoloView();
             } else {
-                this.socket.emit('mahj:declareMahjong');
+                this.emitOnline('mahj:declareMahjong');
             }
         }
 
@@ -1234,8 +1260,28 @@
             if (st.phase === 'play_discard') {
                 phasePill.textContent = isMyTurn ? 'YOUR TURN • DISCARD' : `${curPlayer.name.toUpperCase()}'S TURN`;
                 turnInd.textContent = isMyTurn
-                    ? (st.myCanDeclareMahjong ? 'YOU HAVE MAHJONG!' : 'Tap a tile twice (or select & click Discard)')
+                    ? (st.myCanDeclareMahjong ? 'YOU HAVE MAHJONG!' : 'Tap a tile to select, then tap it again or click Discard')
                     : `Waiting for ${curPlayer.name} to discard...`;
+                if (isMyTurn && this.selectedUids.length === 1) {
+                    const me = st.players[st.viewerSeat];
+                    const selTile = me && me.hand ? me.hand.find(t => t.uid === this.selectedUids[0]) : null;
+                    if (selTile) {
+                        banner.classList.remove('hidden');
+                        banner.innerHTML = `
+                            <div class="action-info">
+                                <div class="tile-card sm">${T.renderTileSVG(selTile, this.themeId)}</div>
+                                <div>
+                                    <h4>Discard ${this.esc(E.tileLabel(selTile.code))}?</h4>
+                                    <p>Click Discard or tap the tile again to throw it.</p>
+                                </div>
+                            </div>
+                            <div class="action-btns">
+                                <button class="primary-btn tiny" id="btnBannerDiscard">Discard ${this.esc(E.tileLabel(selTile.code))}</button>
+                            </div>
+                        `;
+                        document.getElementById('btnBannerDiscard').onclick = () => this.discardSelectedTile(selTile.uid);
+                    }
+                }
                 return;
             }
 
@@ -1408,14 +1454,40 @@
             return sorted;
         }
 
-        renderMyRack(st, me) {
+        updateDiscardButtonUI() {
+            const st = this.state;
+            const btn = document.getElementById('btnDiscardSelected');
+            if (!btn || !st) return;
             const isMyDiscard = st.phase === 'play_discard' && st.currentTurn === st.viewerSeat;
+            if (!isMyDiscard || this.selectedUids.length !== 1) {
+                btn.classList.add('hidden');
+                return;
+            }
+            const me = st.players[st.viewerSeat];
+            const selTile = me && me.hand ? me.hand.find(t => t.uid === this.selectedUids[0]) : null;
+            btn.textContent = selTile ? `Discard ${E.tileLabel(selTile.code)}` : 'Discard';
+            btn.classList.remove('hidden');
+        }
+
+        updateSelectionVisuals() {
+            // Update .selected class in-place WITHOUT destroying DOM elements, so rapid double-taps NEVER miss!
+            const selSet = new Set(this.selectedUids);
+            document.querySelectorAll('#myHandRack .tile-card').forEach(el => {
+                el.classList.toggle('selected', selSet.has(el.dataset.uid));
+            });
+            this.updateDiscardButtonUI();
+            if (this.state) {
+                this.renderPhaseAndBanner(this.state);
+            }
+        }
+
+        renderMyRack(st, me) {
             const isCharlestonSelect = st.phase === 'charleston' && st.charleston && !st.charleston.submitted && st.charleston.type !== 'vote';
 
             // Contextual Dock Action Buttons
             document.getElementById('btnDeclareMahjong').classList.toggle('hidden', !st.myCanDeclareMahjong);
             document.getElementById('btnJokerSwap').classList.toggle('hidden', !(st.myJokerSwaps && st.myJokerSwaps.length > 0));
-            document.getElementById('btnDiscardSelected').classList.toggle('hidden', !(isMyDiscard && this.selectedUids.length === 1));
+            this.updateDiscardButtonUI();
 
             // My Exposed Melds
             const expArea = document.getElementById('myExposedArea');
@@ -1474,14 +1546,15 @@
                 const code = cardEl.dataset.code;
                 const startX = e.clientX;
                 const startY = e.clientY;
+                let maxDist = 0;
                 let dragging = false;
                 let ghost = null;
                 let hoveredUid = null;
 
                 const onMove = (ev) => {
-                    const dx = ev.clientX - startX;
-                    const dy = ev.clientY - startY;
-                    if (!dragging && Math.hypot(dx, dy) >= 6) {
+                    const dist = Math.hypot(ev.clientX - startX, ev.clientY - startY);
+                    if (dist > maxDist) maxDist = dist;
+                    if (!dragging && dist >= 14) {
                         dragging = true;
                         cardEl.classList.add('dragging-source');
                         ghost = document.createElement('div');
@@ -1519,7 +1592,8 @@
 
                 const onUp = (ev) => {
                     cleanup(ev);
-                    if (!dragging) {
+                    // Forgiving tap detection: if not dropped on another tile and movement was small, treat as tap!
+                    if (!dragging || ((!hoveredUid || hoveredUid === uid) && maxDist < 28)) {
                         this.onRackTileClick(uid, code);
                         return;
                     }
@@ -1565,25 +1639,25 @@
                     this.showToast(`You already selected ${maxSel} tile(s). Tap one to deselect.`);
                     return;
                 }
-                this.renderGame();
+                this.updateSelectionVisuals();
                 return;
             }
 
-            // Discard phase: 1st tap selects, 2nd tap on same tile discards immediately!
+            // Discard phase: 1st tap selects IN PLACE (DOM preserved!), 2nd tap on same tile discards immediately!
             if (st.phase === 'play_discard' && st.currentTurn === st.viewerSeat) {
                 if (this.selectedUids[0] === uid) {
                     this.discardSelectedTile(uid);
                 } else {
                     this.selectedUids = [uid];
                     T.audio.playTileClick(980);
-                    this.renderGame();
+                    this.updateSelectionVisuals();
                 }
                 return;
             }
 
             // Otherwise just allow highlighting for inspection
             this.selectedUids = (this.selectedUids[0] === uid) ? [] : [uid];
-            this.renderGame();
+            this.updateSelectionVisuals();
         }
 
         // ─── 2026 PARLOR CARD MODAL ─────────────────────────────────────────
