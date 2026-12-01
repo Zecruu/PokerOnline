@@ -27,6 +27,17 @@
         <h1 class="brand-title">MAHJ <span>PARLOR</span></h1>
         <p class="brand-sub">American Mahjong • 2, 3, or 4 Players Online • Provably Fair Shuffles</p>
 
+        <div id="rejoinBanner" class="rejoin-banner hidden">
+          <div>
+            <strong>Disconnected from Table <span id="rejoinCodeLabel">------</span>?</strong>
+            <p>Your seat, tiles, and host controls are saved for 15 minutes.</p>
+          </div>
+          <div class="rejoin-actions">
+            <button id="btnRejoinLast" class="gold-btn" style="padding:8px 14px;font-size:0.84rem">Reconnect Now</button>
+            <button id="btnDismissRejoin" class="secondary-btn" style="padding:7px 10px;font-size:0.78rem">Dismiss</button>
+          </div>
+        </div>
+
         <div class="name-row">
           <label for="playerNameInput">Your Parlor Name</label>
           <input id="playerNameInput" type="text" maxlength="18" placeholder="Enter your name" autocomplete="off">
@@ -57,8 +68,8 @@
             </div>
             <button id="btnCreateRoom" class="primary-btn full">Create Private Table</button>
             <div class="join-inline">
-              <input id="joinCodeInput" type="text" maxlength="6" placeholder="6-LETTER CODE" autocomplete="off">
-              <button id="btnJoinRoom" class="secondary-btn">Join</button>
+              <input id="joinCodeInput" type="text" maxlength="6" placeholder="ROOM CODE" autocomplete="off">
+              <button id="btnJoinRoom" class="secondary-btn">Join / Reconnect</button>
             </div>
           </div>
 

@@ -11,8 +11,9 @@
         constructor() {
             this.mode = null; // 'online' | 'solo'
             this.socket = null;
+            this.playerToken = this.loadOrCreatePlayerToken();
             this.roomCode = null;
-            this.hostId = null;
+            this.hostToken = null;
             this.lobbyState = null;
 
             // Solo local game instance
@@ -48,6 +49,59 @@
             this.init();
         }
 
+        loadOrCreatePlayerToken() {
+            let tok = localStorage.getItem('mahj_player_token');
+            if (!tok || tok.length < 10) {
+                const bytes = new Uint8Array(12);
+                if (window.crypto && window.crypto.getRandomValues) {
+                    window.crypto.getRandomValues(bytes);
+                } else {
+                    for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+                }
+                tok = 'mp_' + Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+                localStorage.setItem('mahj_player_token', tok);
+            }
+            return tok;
+        }
+
+        saveLastSession(code) {
+            if (!code) return;
+            try {
+                localStorage.setItem('mahj_last_session', JSON.stringify({
+                    code: code.toUpperCase(),
+                    playerName: this.getPlayerName(),
+                    savedAt: Date.now()
+                }));
+            } catch (e) {}
+        }
+
+        clearLastSession() {
+            try { localStorage.removeItem('mahj_last_session'); } catch (e) {}
+            const banner = document.getElementById('rejoinBanner');
+            if (banner) banner.classList.add('hidden');
+        }
+
+        checkLastSessionBanner() {
+            const banner = document.getElementById('rejoinBanner');
+            if (!banner) return;
+            try {
+                const raw = localStorage.getItem('mahj_last_session');
+                if (!raw) { banner.classList.add('hidden'); return; }
+                const sess = JSON.parse(raw);
+                // Show banner if saved within last 15 minutes
+                if (sess && sess.code && (Date.now() - sess.savedAt) < 15 * 60 * 1000) {
+                    document.getElementById('rejoinCodeLabel').textContent = sess.code;
+                    banner.classList.remove('hidden');
+                    return;
+                }
+            } catch (e) {}
+            banner.classList.add('hidden');
+        }
+
+        isHost() {
+            return !!(this.hostToken && this.playerToken && this.hostToken === this.playerToken);
+        }
+
         init() {
             this.loadPlayerName();
             this.renderHeroTiles();
@@ -55,13 +109,14 @@
             this.applyTheme(this.themeId);
             this.bindUIEvents();
             this.updateMuteButton();
+            this.checkLastSessionBanner();
 
             // Check ?room=CODE invite parameter
             const params = new URLSearchParams(window.location.search);
             const inviteCode = params.get('room');
             if (inviteCode && inviteCode.trim().length >= 4) {
                 document.getElementById('joinCodeInput').value = inviteCode.trim().toUpperCase();
-                this.showToast(`Invite code ${inviteCode.trim().toUpperCase()} ready — click Join!`);
+                this.showToast(`Room code ${inviteCode.trim().toUpperCase()} ready — click Join / Reconnect!`);
             }
         }
 
@@ -151,6 +206,14 @@
 
             document.getElementById('btnCreateRoom').addEventListener('click', () => this.createOnlineRoom());
             document.getElementById('btnJoinRoom').addEventListener('click', () => this.joinOnlineRoom());
+            document.getElementById('btnRejoinLast').addEventListener('click', () => {
+                const code = document.getElementById('rejoinCodeLabel').textContent.trim();
+                if (code && code.length >= 4) this.joinOnlineRoom(code);
+            });
+            document.getElementById('btnDismissRejoin').addEventListener('click', () => this.clearLastSession());
+            document.getElementById('hudRoomChip').addEventListener('click', () => {
+                if (this.mode === 'online' && this.roomCode) this.copyInviteLink();
+            });
             document.getElementById('joinCodeInput').addEventListener('keydown', e => {
                 if (e.key === 'Enter') this.joinOnlineRoom();
             });
@@ -270,10 +333,41 @@
                 : (window.SOCKET_SERVER_URL ||
                     (window.location.origin.includes('zecrugames.com') ? window.location.origin : 'https://www.zecrugames.com'));
 
-            this.socket = window.io(host, { transports: ['websocket', 'polling'], timeout: 10000 });
+            this.socket = window.io(host, {
+                transports: ['websocket', 'polling'],
+                timeout: 10000,
+                reconnection: true,
+                reconnectionDelay: 1000,
+                reconnectionAttempts: Infinity
+            });
+
+            this.socket.on('connect', () => {
+                // Automatic silent reconnect if we were already in an online room when the connection dropped!
+                if (this.mode === 'online' && this.roomCode) {
+                    this.socket.emit('mahj:reconnect', {
+                        code: this.roomCode,
+                        playerName: this.getPlayerName(),
+                        playerToken: this.playerToken
+                    }, (res) => {
+                        if (res && res.ok) {
+                            if (res.myToken) {
+                                this.playerToken = res.myToken;
+                                localStorage.setItem('mahj_player_token', res.myToken);
+                            }
+                            this.showToast(`Reconnected to Table ${this.roomCode}!`);
+                        }
+                    });
+                }
+            });
+
+            this.socket.on('disconnect', () => {
+                if (this.mode === 'online' && this.roomCode) {
+                    this.showToast(`Connection lost — reconnecting to Table ${this.roomCode}...`);
+                }
+            });
 
             this.socket.on('connect_error', () => {
-                this.showToast('Unable to reach multiplayer server. Try Solo Practice or check server.');
+                this.showToast('Unable to reach multiplayer server. Try Solo Practice or check connection.');
             });
 
             this.socket.on('mahj:error', (err) => {
@@ -283,22 +377,35 @@
             this.socket.on('mahj:roomJoined', (lobby) => {
                 this.mode = 'online';
                 this.roomCode = lobby.code;
-                this.hostId = lobby.hostId;
+                this.hostToken = lobby.hostToken || lobby.hostId;
+                if (lobby.myToken) {
+                    this.playerToken = lobby.myToken;
+                    localStorage.setItem('mahj_player_token', lobby.myToken);
+                }
+                this.saveLastSession(lobby.code);
                 this.lobbyState = lobby;
                 this.renderLobby();
                 this.showScreen('lobbyScreen');
+                if (lobby.reconnected) {
+                    this.showToast(`Reconnected to Table ${lobby.code}${this.isHost() ? ' (Host restored!)' : ''}`);
+                }
             });
 
             this.socket.on('mahj:lobbyUpdate', (lobby) => {
                 this.lobbyState = lobby;
-                this.hostId = lobby.hostId;
+                this.hostToken = lobby.hostToken || lobby.hostId;
                 this.renderLobby();
             });
 
             this.socket.on('mahj:state', (payload) => {
                 this.mode = 'online';
                 this.roomCode = payload.roomCode;
-                this.hostId = payload.hostId;
+                this.hostToken = payload.hostToken || payload.hostId;
+                if (payload.myToken) {
+                    this.playerToken = payload.myToken;
+                    localStorage.setItem('mahj_player_token', payload.myToken);
+                }
+                this.saveLastSession(payload.roomCode);
                 this.claimTimeoutMs = typeof payload.claimTimeoutMs === 'number' ? payload.claimTimeoutMs : 30000;
                 this.holdDurationMs = typeof payload.holdDurationMs === 'number' ? payload.holdDurationMs : 30000;
                 this.onStateReceived(payload.state);
@@ -316,6 +423,7 @@
             if (!sock) return;
             sock.emit('mahj:createRoom', {
                 playerName: this.getPlayerName(),
+                playerToken: this.playerToken,
                 targetSeats: this.createSeats,
                 fillWithBots: document.getElementById('createFillBots').checked,
                 charlestonMode: 'full',
@@ -324,8 +432,8 @@
             });
         }
 
-        joinOnlineRoom() {
-            const code = document.getElementById('joinCodeInput').value.trim().toUpperCase();
+        joinOnlineRoom(explicitCode) {
+            const code = String(explicitCode || document.getElementById('joinCodeInput').value || '').trim().toUpperCase();
             if (code.length < 4) {
                 this.showToast('Enter a valid 6-letter room code.');
                 return;
@@ -334,7 +442,18 @@
             if (!sock) return;
             sock.emit('mahj:joinRoom', {
                 code,
-                playerName: this.getPlayerName()
+                playerName: this.getPlayerName(),
+                playerToken: this.playerToken
+            }, (res) => {
+                if (res && res.ok && res.reconnected) {
+                    if (res.myToken) {
+                        this.playerToken = res.myToken;
+                        localStorage.setItem('mahj_player_token', res.myToken);
+                    }
+                    this.showToast(`Reconnected to Table ${code}${res.isHost ? ' — Host controls restored!' : '!'}`);
+                } else if (res && !res.ok && explicitCode) {
+                    this.clearLastSession();
+                }
             });
         }
 
@@ -343,12 +462,13 @@
             if (!sock) return;
             sock.emit('mahj:quickMatch', {
                 playerName: this.getPlayerName(),
+                playerToken: this.playerToken,
                 targetSeats: this.quickSeats
             });
         }
 
         emitLobbySetting(patch) {
-            if (this.socket && this.lobbyState && this.lobbyState.hostId === this.socket.id) {
+            if (this.socket && this.lobbyState && this.isHost()) {
                 this.socket.emit('mahj:updateSettings', patch);
             }
         }
@@ -370,7 +490,7 @@
         renderLobby() {
             const lobby = this.lobbyState;
             if (!lobby) return;
-            const isHost = this.socket && lobby.hostId === this.socket.id;
+            const isHost = this.isHost();
 
             document.getElementById('lobbyCodeDisplay').textContent = lobby.code;
             document.getElementById('lobbyTitle').textContent = lobby.isPublic
@@ -392,9 +512,12 @@
             for (let i = 0; i < target; i++) {
                 const p = lobby.players[i];
                 if (p) {
+                    const tagText = p.connected === false
+                        ? (p.isHost ? 'HOST • REJOINING' : 'REJOINING')
+                        : (p.isHost ? 'HOST' : 'READY');
                     html += `<div class="lobby-seat filled">
                         <span class="seat-name">${this.esc(p.name)}</span>
-                        <span class="seat-tag">${p.isHost ? 'HOST' : 'READY'}</span>
+                        <span class="seat-tag">${tagText}</span>
                     </div>`;
                 } else if (fillBots) {
                     html += `<div class="lobby-seat bot">
@@ -527,11 +650,15 @@
             clearInterval(this.claimTickTimer);
             this.soloGame = null;
             this.state = null;
+            this.mode = null;
+            this.roomCode = null;
+            this.hostToken = null;
             this.selectedUids = [];
             this.blindCount = 0;
             this.pinnedPatternId = null;
             this.customOrder = [];
             this.sortMode = 'suit';
+            this.clearLastSession();
             if (this.socket) {
                 this.socket.emit('mahj:leaveRoom');
             }
@@ -807,9 +934,12 @@
                 const isActive = (st.phase === 'play_draw' || st.phase === 'play_discard') && st.currentTurn === p.seat;
                 if (isActive) el.classList.add('active-turn');
 
-                const statusText = st.phase === 'charleston'
-                    ? (p.hasSubmittedCharleston ? 'Passed ✓' : 'Choosing...')
-                    : (isActive ? 'Thinking...' : `${p.handCount} tiles`);
+                const isDisconnected = !p.isBot && p.connected === false;
+                const statusText = isDisconnected
+                    ? 'Disconnected'
+                    : (st.phase === 'charleston'
+                        ? (p.hasSubmittedCharleston ? 'Passed ✓' : 'Choosing...')
+                        : (isActive ? 'Thinking...' : `${p.handCount} tiles`));
 
                 const backsCount = Math.min(p.handCount, 14);
                 const backsHtml = Array.from({ length: backsCount }, () =>
@@ -824,16 +954,26 @@
                     return `<div class="meld-group ${swapMatch ? 'swappable' : ''}" data-swap-seat="${p.seat}" data-swap-meld="${mIdx}" title="${swapMatch ? 'Click to swap your natural tile for this Joker!' : ''}">${tilesHtml}</div>`;
                 }).join('');
 
+                const showSubBot = isDisconnected && this.mode === 'online' && this.isHost();
+
                 el.innerHTML = `
                     <div class="opp-header">
                         <span class="wind-badge">${p.wind}</span>
                         <span class="opp-name">${this.esc(p.name)}</span>
                         <span class="opp-score">${p.score} pts</span>
-                        <span class="opp-status">${statusText}</span>
+                        ${isDisconnected
+                            ? `<span class="opp-disconnected-tag">Reconnecting...</span>`
+                            : `<span class="opp-status">${statusText}</span>`}
+                        ${showSubBot ? `<button class="tiny-btn" data-sub-bot="${p.seat}" title="Let a fair bot cover until they rejoin">Sub Bot</button>` : ''}
                     </div>
                     <div class="opp-backs">${backsHtml}</div>
                     ${exposedHtml ? `<div class="opp-exposed">${exposedHtml}</div>` : ''}
                 `;
+
+                const subBtn = el.querySelector('[data-sub-bot]');
+                if (subBtn && this.socket) {
+                    subBtn.onclick = () => this.socket.emit('mahj:subBotForSeat', { seat: Number(subBtn.dataset.subBot) });
+                }
 
                 // Bind direct Joker swap clicks on glowing opponent melds
                 el.querySelectorAll('.meld-group.swappable').forEach(groupEl => {
@@ -1631,7 +1771,7 @@
 
             body.innerHTML = html;
 
-            const canDealNext = (this.mode === 'solo') || (this.socket && this.hostId === this.socket.id);
+            const canDealNext = (this.mode === 'solo') || this.isHost();
             const nextBtn = document.getElementById('btnNextRound');
             nextBtn.classList.toggle('hidden', !canDealNext);
 

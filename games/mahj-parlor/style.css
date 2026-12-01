@@ -139,6 +139,34 @@ html, body {
   margin-bottom: 20px;
 }
 
+.rejoin-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 12px 16px;
+  margin: 0 auto 18px;
+  max-width: 680px;
+  border-radius: 14px;
+  background: linear-gradient(135deg, #fff8e2 0%, #f5e6ba 100%);
+  border: 2px solid var(--gold);
+  box-shadow: 0 6px 18px rgba(201, 151, 56, 0.22);
+}
+.rejoin-banner strong { color: var(--emerald-dark); font-size: 0.92rem; }
+.rejoin-banner p { font-size: 0.78rem; color: var(--ink-muted); margin-top: 2px; }
+.rejoin-actions { display: flex; gap: 6px; align-items: center; }
+
+.opp-disconnected-tag {
+  font-size: 0.68rem;
+  font-weight: 800;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(239, 68, 68, 0.25);
+  color: #fecaca;
+  border: 1px solid rgba(248, 113, 113, 0.45);
+}
+
 .name-row {
   max-width: 360px;
   margin: 0 auto 22px;

@@ -5,8 +5,10 @@
  * - Private rooms (6-char code) & Public Quick Match
  * - 2, 3, or 4 online players
  * - Host toggle: Pure 2P/3P/4P table OR Fill empty seats with fair AI bots
+ * - Configurable Hold Timer: 30s / No Timer (Unlimited) / Fast (12s) + manual Hold/Resume
+ * - Full Reconnect by Room Code for BOTH Players & Host (Lobby, Mid-Game, Round Over)
+ *   using persistent playerToken + fallback name match on disconnected human seats
  * - Strict server-authoritative game state & per-socket hidden-information filtering
- * - Cryptographically fair CSPRNG shuffles with commit-reveal verification
  */
 const crypto = require('crypto');
 const MahjEngine = require('../games/mahj-parlor/engine');
@@ -14,6 +16,7 @@ const MahjEngine = require('../games/mahj-parlor/engine');
 const HOLD_TIMER_MS = 30000;
 const FAST_CLAIM_MS = 12000;
 const BOT_STEP_DELAY_MS = 700;
+const EMPTY_ROOM_TTL_MS = 15 * 60 * 1000; // Keep disconnected rooms alive 15 minutes so host & players can rejoin!
 
 function getClaimTimeoutMs(mode, isHeld) {
     if (mode === 'off') return 0; // 0 = No timer (unlimited)
@@ -33,35 +36,53 @@ function generateRoomCode(existingRooms) {
     return crypto.randomBytes(3).toString('hex').toUpperCase();
 }
 
+function resolvePlayerToken(data, socket) {
+    const raw = String((data && data.playerToken) || '').trim();
+    if (raw.length >= 6 && raw.length <= 64) return raw;
+    if (socket.data && socket.data.playerToken) return socket.data.playerToken;
+    return 'tok_' + socket.id;
+}
+
 function registerMahjongHandlers(io) {
     const rooms = {};
 
     function clearRoomTimers(room) {
-        if (room.botTimer) {
-            clearTimeout(room.botTimer);
-            room.botTimer = null;
-        }
-        if (room.claimTimer) {
-            clearTimeout(room.claimTimer);
-            room.claimTimer = null;
-        }
-        if (room.holdTimer) {
-            clearTimeout(room.holdTimer);
-            room.holdTimer = null;
+        if (room.botTimer) { clearTimeout(room.botTimer); room.botTimer = null; }
+        if (room.claimTimer) { clearTimeout(room.claimTimer); room.claimTimer = null; }
+        if (room.holdTimer) { clearTimeout(room.holdTimer); room.holdTimer = null; }
+    }
+
+    function clearCleanupTimer(room) {
+        if (room.cleanupTimer) { clearTimeout(room.cleanupTimer); room.cleanupTimer = null; }
+    }
+
+    function scheduleCleanupIfEmpty(room) {
+        clearCleanupTimer(room);
+        const anyConnected = room.lobbyPlayers.some(p => p.connected);
+        if (!anyConnected) {
+            room.cleanupTimer = setTimeout(() => {
+                if (rooms[room.code] && !rooms[room.code].lobbyPlayers.some(p => p.connected)) {
+                    clearRoomTimers(rooms[room.code]);
+                    delete rooms[room.code];
+                }
+            }, EMPTY_ROOM_TTL_MS);
         }
     }
 
     function lobbyPayload(room) {
         return {
             code: room.code,
-            hostId: room.hostId,
+            hostToken: room.hostToken,
+            hostId: room.hostToken,
             isPublic: room.isPublic,
             settings: room.settings,
             status: room.status,
             players: room.lobbyPlayers.map(p => ({
-                id: p.id,
+                id: p.token,
+                token: p.token,
                 name: p.name,
-                isHost: p.id === room.hostId
+                connected: !!p.connected,
+                isHost: p.token === room.hostToken
             }))
         };
     }
@@ -75,13 +96,18 @@ function registerMahjongHandlers(io) {
         const holdMode = room.settings.holdTimerMode || '30s';
         const isHeld = !!(room.game.pendingDiscard && room.game.pendingDiscard.heldBy !== null);
         const claimTimeoutMs = getClaimTimeoutMs(holdMode, isHeld);
+
         for (const p of room.game.players) {
-            if (p.isBot) continue;
-            const sock = io.sockets.sockets.get(p.id);
+            if (!p.originalHuman) continue;
+            const lobbyEntry = room.lobbyPlayers.find(lp => lp.token === p.id);
+            if (!lobbyEntry || !lobbyEntry.connected || !lobbyEntry.socketId) continue;
+            const sock = io.sockets.sockets.get(lobbyEntry.socketId);
             if (sock) {
                 sock.emit('mahj:state', {
                     roomCode: room.code,
-                    hostId: room.hostId,
+                    hostToken: room.hostToken,
+                    hostId: room.hostToken,
+                    myToken: p.id,
                     settings: room.settings,
                     claimTimeoutMs,
                     holdDurationMs: holdMode === 'off' ? 0 : HOLD_TIMER_MS,
@@ -97,9 +123,12 @@ function registerMahjongHandlers(io) {
         const game = room.game;
         if (!game || game.phase === 'round_over') return;
 
+        // If nobody is currently connected, pause timers until someone reconnects!
+        if (!room.lobbyPlayers.some(lp => lp.connected)) return;
+
         const holdMode = room.settings.holdTimerMode || '30s';
 
-        // 0. If a player activated Table Hold, pause bots (and auto-release after 30s if timed)
+        // 0. Active Table Hold pauses bots (auto-releases after 30s if timed)
         if (game.tableHold) {
             if (holdMode !== 'off') {
                 const elapsed = Date.now() - game.tableHold.heldAt;
@@ -142,13 +171,11 @@ function registerMahjongHandlers(io) {
                 room.botTimer = null;
                 if (!rooms[room.code] || !room.game) return;
                 const acted = room.game.stepBots();
-                if (acted) {
-                    emitGameState(room);
-                }
+                if (acted) emitGameState(room);
             }, BOT_STEP_DELAY_MS);
         }
 
-        // 2. Claim window expiration timer (skipped completely when holdTimerMode === 'off'!)
+        // 2. Claim window timer (skipped when holdTimerMode === 'off')
         if (game.phase === 'claim_window' && game.pendingDiscard && holdMode !== 'off') {
             const isHeld = game.pendingDiscard.heldBy !== null;
             const timeoutMs = getClaimTimeoutMs(holdMode, isHeld);
@@ -166,9 +193,10 @@ function registerMahjongHandlers(io) {
 
     function buildSeatsForRoom(room) {
         const humans = room.lobbyPlayers.map(p => ({
-            id: p.id,
+            id: p.token,
             name: p.name,
-            isBot: false
+            isBot: false,
+            connected: !!p.connected
         }));
         const seats = humans.slice();
         if (room.settings.fillWithBots) {
@@ -178,7 +206,8 @@ function registerMahjongHandlers(io) {
                 seats.push({
                     id: `bot_${room.code}_${botIdx}`,
                     name: MahjEngine.BOT_NAMES[botIdx % MahjEngine.BOT_NAMES.length],
-                    isBot: true
+                    isBot: true,
+                    connected: true
                 });
                 botIdx++;
             }
@@ -188,7 +217,15 @@ function registerMahjongHandlers(io) {
 
     function startNewRound(room, isNextRound) {
         const seats = isNextRound
-            ? room.game.players.map(p => ({ id: p.id, name: p.name, isBot: p.isBot }))
+            ? room.game.players.map(p => {
+                const lp = room.lobbyPlayers.find(x => x.token === p.id);
+                return {
+                    id: p.id,
+                    name: p.name.replace(/ \(Bot\)$/, ''),
+                    isBot: p.isBot,
+                    connected: lp ? !!lp.connected : true
+                };
+            })
             : buildSeatsForRoom(room);
 
         if (seats.length < 2) {
@@ -199,7 +236,7 @@ function registerMahjongHandlers(io) {
         const roundNumber = isNextRound && prevGame ? prevGame.roundNumber + 1 : 1;
         const dealerSeat = isNextRound && prevGame
             ? (prevGame.dealerSeat + 1) % seats.length
-            : undefined; // Round 1 dealer selected by unbiased CSPRNG!
+            : undefined;
         const scores = isNextRound && prevGame ? prevGame.scores : {};
 
         room.game = new MahjEngine.MahjGame({
@@ -210,6 +247,12 @@ function registerMahjongHandlers(io) {
             dealerSeat,
             scores
         });
+        // Preserve originalHuman metadata across rounds for human seats
+        for (const p of room.game.players) {
+            if (room.lobbyPlayers.some(lp => lp.token === p.id)) {
+                p.originalHuman = true;
+            }
+        }
         room.status = 'playing';
         emitGameState(room);
         return { ok: true };
@@ -220,54 +263,222 @@ function registerMahjongHandlers(io) {
         return code ? rooms[code] : null;
     }
 
-    function leaveCurrentRoom(socket) {
+    function getSocketSeat(room, socket) {
+        if (!room || !room.game) return -1;
+        const tok = socket.data && socket.data.playerToken;
+        if (!tok) return -1;
+        return room.game.getSeatByPlayerId(tok);
+    }
+
+    function attachSocketToLobbyEntry(room, entry, socket, newName) {
+        // Disconnect old socket from room if still lingering
+        if (entry.socketId && entry.socketId !== socket.id) {
+            const oldSock = io.sockets.sockets.get(entry.socketId);
+            if (oldSock) {
+                oldSock.leave(`mahj:${room.code}`);
+                if (oldSock.data) oldSock.data.mahjRoom = null;
+            }
+        }
+        entry.socketId = socket.id;
+        entry.connected = true;
+        entry.disconnectedAt = null;
+        if (newName) entry.name = newName;
+
+        socket.join(`mahj:${room.code}`);
+        socket.data.mahjRoom = room.code;
+        socket.data.playerToken = entry.token;
+        clearCleanupTimer(room);
+
+        // If game is in progress, reclaim their exact seat (even if a bot subbed in!)
+        if (room.game) {
+            const seat = room.game.getSeatByPlayerId(entry.token);
+            if (seat !== -1) {
+                const gp = room.game.players[seat];
+                gp.connected = true;
+                gp.isBot = false;
+                gp.name = entry.name;
+                room.game.log(`${entry.name} reconnected to the table!`);
+            }
+        }
+    }
+
+    /**
+     * Explicit leave (user clicked "Leave Table") -> removes from lobby or converts to bot permanently.
+     */
+    function leaveCurrentRoomExplicit(socket) {
         const room = findSocketRoom(socket);
         if (!room) return;
         const code = room.code;
+        const tok = socket.data && socket.data.playerToken;
         socket.leave(`mahj:${code}`);
         socket.data.mahjRoom = null;
 
         if (room.status === 'lobby') {
-            room.lobbyPlayers = room.lobbyPlayers.filter(p => p.id !== socket.id);
+            room.lobbyPlayers = room.lobbyPlayers.filter(p => p.token !== tok);
             if (room.lobbyPlayers.length === 0) {
                 clearRoomTimers(room);
+                clearCleanupTimer(room);
                 delete rooms[code];
                 return;
             }
-            if (room.hostId === socket.id) {
-                room.hostId = room.lobbyPlayers[0].id;
+            if (room.hostToken === tok) {
+                const nextHost = room.lobbyPlayers.find(p => p.connected) || room.lobbyPlayers[0];
+                room.hostToken = nextHost.token;
             }
             emitLobby(room);
+            scheduleCleanupIfEmpty(room);
             return;
         }
 
-        // Mid-game disconnect: gracefully convert seat to AI bot if any human remains
         if (room.game) {
-            const seat = room.game.getSeatByPlayerId(socket.id);
+            const seat = room.game.getSeatByPlayerId(tok);
             if (seat !== -1) {
                 const p = room.game.players[seat];
                 p.isBot = true;
+                p.connected = true;
+                p.originalHuman = false;
                 if (!p.name.endsWith('(Bot)')) p.name = `${p.name} (Bot)`;
-                room.game.log(`${p.name} took over after disconnect.`);
+                room.game.log(`${p.name} took over after player left.`);
             }
-            room.lobbyPlayers = room.lobbyPlayers.filter(p => p.id !== socket.id);
-            const remainingHumans = room.game.players.filter(p => !p.isBot);
-            if (remainingHumans.length === 0) {
+            room.lobbyPlayers = room.lobbyPlayers.filter(p => p.token !== tok);
+            if (room.lobbyPlayers.length === 0) {
                 clearRoomTimers(room);
+                clearCleanupTimer(room);
                 delete rooms[code];
                 return;
             }
-            if (room.hostId === socket.id) {
-                room.hostId = remainingHumans[0].id;
+            if (room.hostToken === tok) {
+                const nextHost = room.lobbyPlayers.find(p => p.connected) || room.lobbyPlayers[0];
+                room.hostToken = nextHost.token;
             }
             emitGameState(room);
+            scheduleCleanupIfEmpty(room);
         }
+    }
+
+    /**
+     * Accidental disconnect (network drop, phone sleep, refresh) ->
+     * PRESERVE seat, tiles, score, AND Host crown so both players & host can reconnect via room code!
+     */
+    function handleUnexpectedDisconnect(socket) {
+        const room = findSocketRoom(socket);
+        if (!room) return;
+        const tok = socket.data && socket.data.playerToken;
+        const entry = room.lobbyPlayers.find(p => p.token === tok && p.socketId === socket.id);
+        if (!entry) return;
+
+        entry.connected = false;
+        entry.socketId = null;
+        entry.disconnectedAt = Date.now();
+
+        if (room.status === 'lobby') {
+            emitLobby(room);
+            scheduleCleanupIfEmpty(room);
+            return;
+        }
+
+        if (room.game) {
+            const seat = room.game.getSeatByPlayerId(tok);
+            if (seat !== -1) {
+                room.game.players[seat].connected = false;
+                room.game.log(`${entry.name} disconnected — can rejoin with code ${room.code}.`);
+            }
+            emitGameState(room);
+            scheduleCleanupIfEmpty(room);
+        }
+    }
+
+    /**
+     * Shared reconnect / join logic:
+     * 1. Matches existing playerToken in room (works for Host & Players in Lobby OR Mid-Game!)
+     * 2. Fallback: if user switched device/browser & entered same room code + same name of a disconnected seat,
+     *    reclaims that disconnected seat cleanly!
+     * 3. Otherwise joins as a new player if room is still in Lobby and has an open seat.
+     */
+    function handleJoinOrReconnect(socket, data, ack) {
+        const code = String((data && data.code) || '').trim().toUpperCase();
+        const name = String((data && data.playerName) || 'Player').trim().slice(0, 18) || 'Player';
+        const token = resolvePlayerToken(data, socket);
+
+        const room = rooms[code];
+        if (!room) {
+            const err = { ok: false, error: 'Room not found or expired. Check the 6-letter code.' };
+            socket.emit('mahj:error', err);
+            if (typeof ack === 'function') ack(err);
+            return;
+        }
+
+        // Case 1: Reconnect by exact playerToken (works for BOTH Host & Players, in Lobby or Mid-Game!)
+        let existing = room.lobbyPlayers.find(p => p.token === token);
+
+        // Case 2: Reconnect on a new device/tab by matching Name of a disconnected human seat
+        if (!existing) {
+            const lower = name.toLowerCase();
+            existing = room.lobbyPlayers.find(p => !p.connected && p.name.toLowerCase() === lower);
+            if (existing) {
+                // Keep seat's stable token so game state & hostToken stay linked seamlessly!
+                socket.data.playerToken = existing.token;
+            }
+        }
+
+        if (existing) {
+            // Detach from any DIFFERENT room first
+            if (socket.data.mahjRoom && socket.data.mahjRoom !== code) {
+                leaveCurrentRoomExplicit(socket);
+            }
+            attachSocketToLobbyEntry(room, existing, socket, name);
+
+            if (room.status === 'lobby') {
+                const payload = lobbyPayload(room);
+                socket.emit('mahj:roomJoined', { ...payload, myToken: existing.token, reconnected: true });
+                emitLobby(room);
+                if (typeof ack === 'function') ack({ ok: true, room: payload, reconnected: true, myToken: existing.token });
+            } else {
+                emitGameState(room);
+                if (typeof ack === 'function') ack({ ok: true, reconnected: true, roomCode: room.code, myToken: existing.token, isHost: room.hostToken === existing.token });
+            }
+            return;
+        }
+
+        // Case 3: Brand-new player attempting to join
+        if (room.status !== 'lobby') {
+            // Helpful error telling them how to reclaim a disconnected seat
+            const disconnectedNames = room.lobbyPlayers.filter(p => !p.connected).map(p => p.name);
+            const hint = disconnectedNames.length > 0
+                ? ` That game is in progress — to reconnect, enter your exact player name (${disconnectedNames.join(', ')}).`
+                : ' That table is already in progress and all players are connected.';
+            const err = { ok: false, error: hint.trim() };
+            socket.emit('mahj:error', err);
+            if (typeof ack === 'function') ack(err);
+            return;
+        }
+
+        if (room.lobbyPlayers.length >= room.settings.targetSeats) {
+            const err = { ok: false, error: `Room is full (${room.settings.targetSeats}/${room.settings.targetSeats} seats).` };
+            socket.emit('mahj:error', err);
+            if (typeof ack === 'function') ack(err);
+            return;
+        }
+
+        leaveCurrentRoomExplicit(socket);
+        const newEntry = { token, socketId: socket.id, name, connected: true, disconnectedAt: null };
+        room.lobbyPlayers.push(newEntry);
+        socket.join(`mahj:${code}`);
+        socket.data.mahjRoom = code;
+        socket.data.playerToken = token;
+        clearCleanupTimer(room);
+
+        const payload = lobbyPayload(room);
+        socket.emit('mahj:roomJoined', { ...payload, myToken: token, reconnected: false });
+        emitLobby(room);
+        if (typeof ack === 'function') ack({ ok: true, room: payload, myToken: token, reconnected: false });
     }
 
     io.on('connection', (socket) => {
         socket.on('mahj:createRoom', (data, ack) => {
-            leaveCurrentRoom(socket);
+            leaveCurrentRoomExplicit(socket);
             const name = String((data && data.playerName) || 'Player').trim().slice(0, 18) || 'Player';
+            const token = resolvePlayerToken(data, socket);
             const targetSeats = [2, 3, 4].includes(Number(data && data.targetSeats)) ? Number(data.targetSeats) : 4;
             const fillWithBots = !!(data && data.fillWithBots);
             const charlestonMode = ['full', 'quick', 'off'].includes(data && data.charlestonMode) ? data.charlestonMode : 'full';
@@ -277,118 +488,92 @@ function registerMahjongHandlers(io) {
             const code = generateRoomCode(rooms);
             const room = {
                 code,
-                hostId: socket.id,
+                hostToken: token,
                 isPublic,
                 status: 'lobby',
                 settings: { targetSeats, fillWithBots, charlestonMode, holdTimerMode },
-                lobbyPlayers: [{ id: socket.id, name }],
+                lobbyPlayers: [{ token, socketId: socket.id, name, connected: true, disconnectedAt: null }],
                 game: null,
                 botTimer: null,
                 claimTimer: null,
-                holdTimer: null
+                holdTimer: null,
+                cleanupTimer: null
             };
             rooms[code] = room;
             socket.join(`mahj:${code}`);
             socket.data.mahjRoom = code;
+            socket.data.playerToken = token;
 
             const payload = lobbyPayload(room);
-            socket.emit('mahj:roomJoined', payload);
-            if (typeof ack === 'function') ack({ ok: true, room: payload });
+            socket.emit('mahj:roomJoined', { ...payload, myToken: token, reconnected: false });
+            if (typeof ack === 'function') ack({ ok: true, room: payload, myToken: token });
         });
 
         socket.on('mahj:joinRoom', (data, ack) => {
-            const code = String((data && data.code) || '').trim().toUpperCase();
-            const name = String((data && data.playerName) || 'Player').trim().slice(0, 18) || 'Player';
-            const room = rooms[code];
-            if (!room) {
-                const err = { ok: false, error: 'Room not found. Check the 6-letter code.' };
-                socket.emit('mahj:error', err);
-                if (typeof ack === 'function') ack(err);
-                return;
-            }
-            if (room.status !== 'lobby') {
-                const err = { ok: false, error: 'That table has already started playing.' };
-                socket.emit('mahj:error', err);
-                if (typeof ack === 'function') ack(err);
-                return;
-            }
-            if (room.lobbyPlayers.length >= room.settings.targetSeats) {
-                const err = { ok: false, error: `Room is full (${room.settings.targetSeats}/${room.settings.targetSeats} seats).` };
-                socket.emit('mahj:error', err);
-                if (typeof ack === 'function') ack(err);
-                return;
-            }
+            handleJoinOrReconnect(socket, data, ack);
+        });
 
-            leaveCurrentRoom(socket);
-            room.lobbyPlayers.push({ id: socket.id, name });
-            socket.join(`mahj:${code}`);
-            socket.data.mahjRoom = code;
-
-            const payload = lobbyPayload(room);
-            socket.emit('mahj:roomJoined', payload);
-            emitLobby(room);
-            if (typeof ack === 'function') ack({ ok: true, room: payload });
+        socket.on('mahj:reconnect', (data, ack) => {
+            handleJoinOrReconnect(socket, data, ack);
         });
 
         socket.on('mahj:quickMatch', (data, ack) => {
             const name = String((data && data.playerName) || 'Player').trim().slice(0, 18) || 'Player';
+            const token = resolvePlayerToken(data, socket);
             const targetSeats = [2, 3, 4].includes(Number(data && data.targetSeats)) ? Number(data.targetSeats) : 4;
 
-            leaveCurrentRoom(socket);
+            leaveCurrentRoomExplicit(socket);
 
-            // Look for an open public lobby with matching targetSeats
             const openRoom = Object.values(rooms).find(r =>
                 r.isPublic &&
                 r.status === 'lobby' &&
                 r.settings.targetSeats === targetSeats &&
+                r.lobbyPlayers.some(p => p.connected) &&
                 r.lobbyPlayers.length < r.settings.targetSeats
             );
 
             if (openRoom) {
-                openRoom.lobbyPlayers.push({ id: socket.id, name });
+                openRoom.lobbyPlayers.push({ token, socketId: socket.id, name, connected: true, disconnectedAt: null });
                 socket.join(`mahj:${openRoom.code}`);
                 socket.data.mahjRoom = openRoom.code;
+                socket.data.playerToken = token;
+                clearCleanupTimer(openRoom);
                 const payload = lobbyPayload(openRoom);
-                socket.emit('mahj:roomJoined', payload);
+                socket.emit('mahj:roomJoined', { ...payload, myToken: token, reconnected: false });
                 emitLobby(openRoom);
-                if (typeof ack === 'function') ack({ ok: true, room: payload, matched: true });
-                // Auto-start if public quick-match table is now full!
+                if (typeof ack === 'function') ack({ ok: true, room: payload, matched: true, myToken: token });
                 if (openRoom.lobbyPlayers.length === openRoom.settings.targetSeats) {
                     startNewRound(openRoom, false);
                 }
                 return;
             }
 
-            // Otherwise open a new public room and wait
             const code = generateRoomCode(rooms);
             const room = {
                 code,
-                hostId: socket.id,
+                hostToken: token,
                 isPublic: true,
                 status: 'lobby',
-                settings: {
-                    targetSeats,
-                    fillWithBots: false,
-                    charlestonMode: 'quick',
-                    holdTimerMode: '30s'
-                },
-                lobbyPlayers: [{ id: socket.id, name }],
+                settings: { targetSeats, fillWithBots: false, charlestonMode: 'quick', holdTimerMode: '30s' },
+                lobbyPlayers: [{ token, socketId: socket.id, name, connected: true, disconnectedAt: null }],
                 game: null,
                 botTimer: null,
                 claimTimer: null,
-                holdTimer: null
+                holdTimer: null,
+                cleanupTimer: null
             };
             rooms[code] = room;
             socket.join(`mahj:${code}`);
             socket.data.mahjRoom = code;
+            socket.data.playerToken = token;
             const payload = lobbyPayload(room);
-            socket.emit('mahj:roomJoined', payload);
-            if (typeof ack === 'function') ack({ ok: true, room: payload, matched: false });
+            socket.emit('mahj:roomJoined', { ...payload, myToken: token, reconnected: false });
+            if (typeof ack === 'function') ack({ ok: true, room: payload, matched: false, myToken: token });
         });
 
         socket.on('mahj:updateSettings', (data) => {
             const room = findSocketRoom(socket);
-            if (!room || room.status !== 'lobby' || room.hostId !== socket.id) return;
+            if (!room || room.status !== 'lobby' || room.hostToken !== socket.data.playerToken) return;
             if ([2, 3, 4].includes(Number(data && data.targetSeats))) {
                 const nextTarget = Number(data.targetSeats);
                 if (nextTarget >= room.lobbyPlayers.length) {
@@ -410,7 +595,7 @@ function registerMahjongHandlers(io) {
         socket.on('mahj:startGame', (_, ack) => {
             const room = findSocketRoom(socket);
             if (!room || room.status !== 'lobby') return;
-            if (room.hostId !== socket.id) {
+            if (room.hostToken !== socket.data.playerToken) {
                 const err = { ok: false, error: 'Only the host can start the table.' };
                 socket.emit('mahj:error', err);
                 if (typeof ack === 'function') ack(err);
@@ -424,7 +609,7 @@ function registerMahjongHandlers(io) {
         socket.on('mahj:nextRound', (_, ack) => {
             const room = findSocketRoom(socket);
             if (!room || !room.game || room.game.phase !== 'round_over') return;
-            if (room.hostId !== socket.id) {
+            if (room.hostToken !== socket.data.playerToken) {
                 const err = { ok: false, error: 'Waiting for host to deal next hand.' };
                 socket.emit('mahj:error', err);
                 if (typeof ack === 'function') ack(err);
@@ -434,10 +619,34 @@ function registerMahjongHandlers(io) {
             if (typeof ack === 'function') ack(res);
         });
 
-        socket.on('mahj:charlestonPass', (data, ack) => {
+        // Host can optionally have a fair Bot temporarily sub in for a disconnected player
+        // (the player can STILL reconnect later via the room code and reclaim their seat!)
+        socket.on('mahj:subBotForSeat', (data, ack) => {
             const room = findSocketRoom(socket);
             if (!room || !room.game) return;
-            const seat = room.game.getSeatByPlayerId(socket.id);
+            if (room.hostToken !== socket.data.playerToken) {
+                const err = { ok: false, error: 'Only the host can assign a temporary bot.' };
+                socket.emit('mahj:error', err);
+                if (typeof ack === 'function') ack(err);
+                return;
+            }
+            const seat = Number(data && data.seat);
+            const p = room.game.players[seat];
+            if (!p || p.connected) {
+                const err = { ok: false, error: 'Seat is currently connected.' };
+                if (typeof ack === 'function') ack(err);
+                return;
+            }
+            p.isBot = true;
+            if (!p.name.endsWith(' (Bot)')) p.name = `${p.name} (Bot)`;
+            room.game.log(`Fair AI Bot temporarily covering for ${p.name.replace(/ \(Bot\)$/, '')} (they can still rejoin with code ${room.code}).`);
+            emitGameState(room);
+            if (typeof ack === 'function') ack({ ok: true });
+        });
+
+        socket.on('mahj:charlestonPass', (data, ack) => {
+            const room = findSocketRoom(socket);
+            const seat = getSocketSeat(room, socket);
             if (seat === -1) return;
             const res = room.game.submitCharlestonPass(seat, data && data.tileUids, data && data.blindCount);
             if (!res.ok) socket.emit('mahj:error', res);
@@ -447,8 +656,7 @@ function registerMahjongHandlers(io) {
 
         socket.on('mahj:charlestonVote', (data, ack) => {
             const room = findSocketRoom(socket);
-            if (!room || !room.game) return;
-            const seat = room.game.getSeatByPlayerId(socket.id);
+            const seat = getSocketSeat(room, socket);
             if (seat === -1) return;
             const res = room.game.submitCharlestonVote(seat, !!(data && data.agree));
             if (!res.ok) socket.emit('mahj:error', res);
@@ -458,8 +666,7 @@ function registerMahjongHandlers(io) {
 
         socket.on('mahj:courtesyPass', (data, ack) => {
             const room = findSocketRoom(socket);
-            if (!room || !room.game) return;
-            const seat = room.game.getSeatByPlayerId(socket.id);
+            const seat = getSocketSeat(room, socket);
             if (seat === -1) return;
             const res = room.game.submitCourtesyPass(seat, (data && data.tileUids) || []);
             if (!res.ok) socket.emit('mahj:error', res);
@@ -469,8 +676,7 @@ function registerMahjongHandlers(io) {
 
         socket.on('mahj:draw', (_, ack) => {
             const room = findSocketRoom(socket);
-            if (!room || !room.game) return;
-            const seat = room.game.getSeatByPlayerId(socket.id);
+            const seat = getSocketSeat(room, socket);
             if (seat === -1) return;
             const res = room.game.drawTile(seat);
             if (!res.ok) socket.emit('mahj:error', res);
@@ -480,8 +686,7 @@ function registerMahjongHandlers(io) {
 
         socket.on('mahj:discard', (data, ack) => {
             const room = findSocketRoom(socket);
-            if (!room || !room.game) return;
-            const seat = room.game.getSeatByPlayerId(socket.id);
+            const seat = getSocketSeat(room, socket);
             if (seat === -1) return;
             const res = room.game.discardTile(seat, data && data.tileUid);
             if (!res.ok) socket.emit('mahj:error', res);
@@ -491,8 +696,7 @@ function registerMahjongHandlers(io) {
 
         socket.on('mahj:claim', (data, ack) => {
             const room = findSocketRoom(socket);
-            if (!room || !room.game) return;
-            const seat = room.game.getSeatByPlayerId(socket.id);
+            const seat = getSocketSeat(room, socket);
             if (seat === -1) return;
             const res = room.game.submitClaim(seat, data && data.type);
             if (!res.ok) socket.emit('mahj:error', res);
@@ -502,8 +706,7 @@ function registerMahjongHandlers(io) {
 
         socket.on('mahj:hold', (_, ack) => {
             const room = findSocketRoom(socket);
-            if (!room || !room.game) return;
-            const seat = room.game.getSeatByPlayerId(socket.id);
+            const seat = getSocketSeat(room, socket);
             if (seat === -1) return;
             const res = room.game.holdTable(seat);
             if (!res.ok) socket.emit('mahj:error', res);
@@ -513,8 +716,7 @@ function registerMahjongHandlers(io) {
 
         socket.on('mahj:releaseHold', (_, ack) => {
             const room = findSocketRoom(socket);
-            if (!room || !room.game) return;
-            const seat = room.game.getSeatByPlayerId(socket.id);
+            const seat = getSocketSeat(room, socket);
             if (seat === -1) return;
             const res = room.game.releaseHold(seat);
             if (!res.ok) socket.emit('mahj:error', res);
@@ -524,8 +726,7 @@ function registerMahjongHandlers(io) {
 
         socket.on('mahj:jokerSwap', (data, ack) => {
             const room = findSocketRoom(socket);
-            if (!room || !room.game) return;
-            const seat = room.game.getSeatByPlayerId(socket.id);
+            const seat = getSocketSeat(room, socket);
             if (seat === -1) return;
             const res = room.game.swapJoker(
                 seat,
@@ -540,8 +741,7 @@ function registerMahjongHandlers(io) {
 
         socket.on('mahj:declareMahjong', (_, ack) => {
             const room = findSocketRoom(socket);
-            if (!room || !room.game) return;
-            const seat = room.game.getSeatByPlayerId(socket.id);
+            const seat = getSocketSeat(room, socket);
             if (seat === -1) return;
             const res = room.game.declareSelfMahjong(seat);
             if (!res.ok) socket.emit('mahj:error', res);
@@ -551,8 +751,7 @@ function registerMahjongHandlers(io) {
 
         socket.on('mahj:emote', (data) => {
             const room = findSocketRoom(socket);
-            if (!room || !room.game) return;
-            const seat = room.game.getSeatByPlayerId(socket.id);
+            const seat = getSocketSeat(room, socket);
             if (seat === -1) return;
             const text = String((data && data.text) || '').trim().slice(0, 32);
             if (!text) return;
@@ -564,11 +763,11 @@ function registerMahjongHandlers(io) {
         });
 
         socket.on('mahj:leaveRoom', () => {
-            leaveCurrentRoom(socket);
+            leaveCurrentRoomExplicit(socket);
         });
 
         socket.on('disconnect', () => {
-            leaveCurrentRoom(socket);
+            handleUnexpectedDisconnect(socket);
         });
     });
 
