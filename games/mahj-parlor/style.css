@@ -388,6 +388,18 @@ html, body {
   box-shadow: 0 0 18px rgba(255, 215, 92, 0.75);
   animation: pulseGold 1.2s ease-in-out infinite;
 }
+.mahjong-btn.pro-manual {
+  animation: none;
+  box-shadow: none;
+  background: rgba(240, 213, 140, 0.22);
+  color: #f7e4a8;
+  border: 1.5px solid rgba(240, 213, 140, 0.45);
+  padding: 5px 10px;
+  font-size: 0.76rem;
+}
+.mahjong-btn.pro-manual:hover {
+  background: rgba(240, 213, 140, 0.36);
+}
 @keyframes pulseGold {
   0%, 100% { transform: scale(1); }
   50% { transform: scale(1.05); }
@@ -1275,6 +1287,14 @@ html, body {
   box-shadow: 0 0 0 2.5px #ffda6b, 0 4px 14px rgba(255, 218, 107, 0.55);
   transform: scale(1.06);
 }
+.tile-card.sm.blank-swappable {
+  cursor: pointer;
+  box-shadow: 0 0 0 2px #94a3b8, 0 3px 8px rgba(0, 0, 0, 0.35);
+}
+.tile-card.sm.blank-swappable:hover {
+  transform: translateY(-3px) scale(1.08);
+  box-shadow: 0 0 0 2.5px #ffda6b;
+}
 .tile-card.xs {
   width: 32px;
   height: 43px;
@@ -1467,6 +1487,17 @@ html, body {
   cursor: pointer;
 }
 .pin-btn.active { background: var(--emerald); color: #fff; }
+.pivot-btn {
+  border: 1.5px solid var(--gold);
+  background: #fff;
+  color: #8a6011;
+  padding: 4px 9px;
+  border-radius: 8px;
+  font-size: 0.74rem;
+  font-weight: 800;
+  cursor: pointer;
+}
+.pivot-btn.active { background: var(--gold); color: #1f1604; }
 
 /* Fairness & Rules & Round Over */
 .hash-box {

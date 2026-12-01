@@ -243,6 +243,8 @@ function registerMahjongHandlers(io) {
             players: seats,
             charlestonMode: room.settings.charlestonMode || 'full',
             holdTimerMode: room.settings.holdTimerMode || '30s',
+            assistMode: room.settings.assistMode || 'beginner',
+            blankCount: room.settings.blankCount || 0,
             roundNumber,
             dealerSeat,
             scores
@@ -521,6 +523,8 @@ function registerMahjongHandlers(io) {
             const fillWithBots = !!(data && data.fillWithBots);
             const charlestonMode = ['full', 'quick', 'off'].includes(data && data.charlestonMode) ? data.charlestonMode : 'full';
             const holdTimerMode = ['30s', 'off', '12s'].includes(data && data.holdTimerMode) ? data.holdTimerMode : '30s';
+            const assistMode = (data && data.assistMode === 'pro') ? 'pro' : 'beginner';
+            const blankCount = [0, 2, 4, 6].includes(Number(data && data.blankCount)) ? Number(data.blankCount) : 0;
             const isPublic = !!(data && data.isPublic);
 
             const code = generateRoomCode(rooms);
@@ -529,7 +533,7 @@ function registerMahjongHandlers(io) {
                 hostToken: token,
                 isPublic,
                 status: 'lobby',
-                settings: { targetSeats, fillWithBots, charlestonMode, holdTimerMode },
+                settings: { targetSeats, fillWithBots, charlestonMode, holdTimerMode, assistMode, blankCount },
                 lobbyPlayers: [{ token, socketId: socket.id, name, connected: true, disconnectedAt: null }],
                 game: null,
                 botTimer: null,
@@ -592,7 +596,7 @@ function registerMahjongHandlers(io) {
                 hostToken: token,
                 isPublic: true,
                 status: 'lobby',
-                settings: { targetSeats, fillWithBots: false, charlestonMode: 'quick', holdTimerMode: '30s' },
+                settings: { targetSeats, fillWithBots: false, charlestonMode: 'quick', holdTimerMode: '30s', assistMode: 'beginner', blankCount: 0 },
                 lobbyPlayers: [{ token, socketId: socket.id, name, connected: true, disconnectedAt: null }],
                 game: null,
                 botTimer: null,
@@ -626,6 +630,12 @@ function registerMahjongHandlers(io) {
             }
             if (['30s', 'off', '12s'].includes(data && data.holdTimerMode)) {
                 room.settings.holdTimerMode = data.holdTimerMode;
+            }
+            if (['beginner', 'pro'].includes(data && data.assistMode)) {
+                room.settings.assistMode = data.assistMode;
+            }
+            if ([0, 2, 4, 6].includes(Number(data && data.blankCount))) {
+                room.settings.blankCount = Number(data.blankCount);
             }
             emitLobby(room);
         });
@@ -762,6 +772,19 @@ function registerMahjongHandlers(io) {
                 Number(data && data.targetSeat),
                 Number(data && data.meldIndex),
                 data && data.naturalTileUid
+            );
+            if (!res.ok) socket.emit('mahj:error', res);
+            else emitGameState(room);
+            if (typeof ack === 'function') ack(res);
+        });
+
+        socket.on('mahj:blankSwap', (data, ack) => {
+            const { room, seat } = resolveRoomAndSeat(socket, data, ack);
+            if (seat === -1) return;
+            const res = room.game.swapBlank(
+                seat,
+                Number(data && data.discardIndex),
+                data && data.blankTileUid
             );
             if (!res.ok) socket.emit('mahj:error', res);
             else emitGameState(room);

@@ -207,7 +207,17 @@
         let badgeLabel = '';
         let faceBg = theme.face;
 
-        if (code === 'JK') {
+        if (code === 'BL') {
+            faceBg = '#f8f6f0';
+            corner = '▢';
+            topRight = 'SWAP';
+            accentColor = '#64748b';
+            badgeLabel = 'BLANK';
+            body = `
+                <rect x="12" y="25" width="40" height="36" rx="6" fill="#ffffff" stroke="#94a3b8" stroke-width="1.8" stroke-dasharray="4 3"/>
+                <text x="32" y="47" text-anchor="middle" font-family="system-ui,sans-serif" font-size="9.5" font-weight="800" fill="#64748b">ANY</text>
+            `;
+        } else if (code === 'JK') {
             faceBg = theme.jokerBg;
             corner = '★';
             topRight = 'WILD';

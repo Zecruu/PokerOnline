@@ -35,7 +35,9 @@
             this.selectedUids = []; // 1 tile in play_discard, up to 3 in charleston/courtesy
             this.blindCount = 0;
             this.pinnedPatternId = null; // Explicitly committed pattern ID — NEVER auto-swaps!
-            this.showOffPinClaims = false; // Unlocked on current discard when player taps Hold / Other Calls
+            this.pivotPatternIds = [];   // Pro mode: up to 2 manually chosen pivot lines
+            this.proCallMenuOpen = false; // Pro mode: manual Call Tile chooser (Pong/Kong/Quint/Mahjong)
+            this.showOffPinClaims = false; // Beginner mode: unlocked when player taps Hold / Other Calls
             this.cardFilter = 'ALL';
             this.lastPhaseKey = '';
             this.lastDiscardCount = 0;
@@ -237,6 +239,12 @@
             document.getElementById('lobbyHoldTimerSelect').addEventListener('change', e => {
                 this.emitLobbySetting({ holdTimerMode: e.target.value });
             });
+            document.getElementById('lobbyAssistModeSelect').addEventListener('change', e => {
+                this.emitLobbySetting({ assistMode: e.target.value });
+            });
+            document.getElementById('lobbyBlanksSelect').addEventListener('change', e => {
+                this.emitLobbySetting({ blankCount: Number(e.target.value) });
+            });
 
             // Top bar & Modals
             document.getElementById('btnExitGame').addEventListener('click', () => this.leaveGame());
@@ -428,6 +436,8 @@
                 fillWithBots: document.getElementById('createFillBots').checked,
                 charlestonMode: 'full',
                 holdTimerMode: document.getElementById('createHoldTimerSelect').value,
+                assistMode: document.getElementById('createAssistModeSelect').value,
+                blankCount: Number(document.getElementById('createBlanksSelect').value) || 0,
                 isPublic: false
             });
         }
@@ -543,6 +553,8 @@
                 document.getElementById('lobbyFillBots').checked = fillBots;
                 document.getElementById('lobbyCharlestonSelect').value = lobby.settings.charlestonMode;
                 document.getElementById('lobbyHoldTimerSelect').value = lobby.settings.holdTimerMode || '30s';
+                document.getElementById('lobbyAssistModeSelect').value = lobby.settings.assistMode || 'beginner';
+                document.getElementById('lobbyBlanksSelect').value = String(lobby.settings.blankCount || 0);
             }
 
             const canStart = isHost && (fillBots ? (target >= 2) : (humans >= 2));
@@ -559,6 +571,8 @@
             this.mode = 'solo';
             this.roomCode = null;
             this.pinnedPatternId = null;
+            this.pivotPatternIds = [];
+            this.proCallMenuOpen = false;
             this.customOrder = [];
             this.sortMode = 'suit';
             this.roundOverShownForRound = 0;
@@ -567,6 +581,8 @@
             const seatCount = this.soloSeats;
             const charlestonMode = document.getElementById('soloCharlestonSelect').value;
             const holdTimerMode = document.getElementById('soloHoldTimerSelect').value;
+            const assistMode = document.getElementById('soloAssistModeSelect').value;
+            const blankCount = Number(document.getElementById('soloBlanksSelect').value) || 0;
             this.holdDurationMs = holdTimerMode === 'off' ? 0 : 30000;
             this.claimTimeoutMs = holdTimerMode === 'off' ? 0 : (holdTimerMode === '12s' ? 12000 : 30000);
             const players = [{ id: 'human_0', name: this.getPlayerName(), isBot: false }];
@@ -578,7 +594,7 @@
                 });
             }
 
-            this.soloGame = new E.MahjGame({ players, charlestonMode, holdTimerMode, roundNumber: 1 });
+            this.soloGame = new E.MahjGame({ players, charlestonMode, holdTimerMode, assistMode, blankCount, roundNumber: 1 });
             T.audio.playShuffle();
             this.syncSoloView();
         }
@@ -656,6 +672,8 @@
             this.selectedUids = [];
             this.blindCount = 0;
             this.pinnedPatternId = null;
+            this.pivotPatternIds = [];
+            this.proCallMenuOpen = false;
             this.customOrder = [];
             this.sortMode = 'suit';
             this.clearLastSession();
@@ -693,6 +711,7 @@
                 this.selectedUids = [];
                 this.blindCount = 0;
                 this.showOffPinClaims = false;
+                this.proCallMenuOpen = false;
                 this.lastPhaseKey = phaseKey;
             }
 
@@ -875,9 +894,22 @@
             }
         }
 
+        performBlankSwap(discardIndex) {
+            T.audio.playClaimChime();
+            if (this.mode === 'solo') {
+                const res = this.soloGame.swapBlank(0, discardIndex);
+                if (!res.ok) this.showToast(res.error);
+                else this.syncSoloView();
+            } else {
+                this.emitOnline('mahj:blankSwap', { discardIndex });
+            }
+        }
+
         requestNextRound() {
             this.closeModal('roundOverModal');
             this.pinnedPatternId = null;
+            this.pivotPatternIds = [];
+            this.proCallMenuOpen = false;
             this.customOrder = [];
             this.sortMode = 'suit';
             if (this.mode === 'solo') {
@@ -886,6 +918,8 @@
                     players: prev.players.map(p => ({ id: p.id, name: p.name, isBot: p.isBot })),
                     charlestonMode: prev.charlestonMode,
                     holdTimerMode: prev.holdTimerMode,
+                    assistMode: prev.assistMode,
+                    blankCount: prev.blankCount,
                     roundNumber: prev.roundNumber + 1,
                     dealerSeat: (prev.dealerSeat + 1) % prev.seatCount,
                     scores: prev.scores
@@ -903,7 +937,13 @@
             if (!st) return;
 
             const me = st.players[st.viewerSeat];
+            const isPro = st.assistMode === 'pro';
             document.getElementById('hudRoomChip').textContent = this.mode === 'online' ? `TABLE ${this.roomCode}` : `SOLO ${st.seatCount}P`;
+            const modeChip = document.getElementById('hudModeChip');
+            if (modeChip) {
+                const blankSuffix = st.blankCount ? ` • ${st.blankCount} BLKS` : '';
+                modeChip.textContent = (isPro ? 'PRO' : 'BEGINNER') + blankSuffix;
+            }
             document.getElementById('hudRound').textContent = st.roundNumber;
             document.getElementById('hudWall').textContent = st.wallRemaining;
             document.getElementById('myWindBadge').textContent = me.wind;
@@ -972,12 +1012,18 @@
                     `<div class="mini-back">${T.renderTileBackSVG(this.themeId)}</div>`
                 ).join('');
 
+                const isPro = st.assistMode === 'pro';
+                const isMyDiscard = st.phase === 'play_discard' && st.currentTurn === st.viewerSeat;
+
                 const exposedHtml = p.exposed.map((meld, mIdx) => {
-                    const swapMatch = swaps.find(sw => sw.targetSeat === p.seat && sw.meldIndex === mIdx);
+                    const swapMatch = !isPro && swaps.find(sw => sw.targetSeat === p.seat && sw.meldIndex === mIdx);
+                    const hasJokerPro = isPro && isMyDiscard && meld.tiles.some(t => t.code === 'JK');
                     const tilesHtml = meld.tiles.map(t =>
                         `<div class="tile-card xs">${T.renderTileSVG(t, this.themeId)}</div>`
                     ).join('');
-                    return `<div class="meld-group ${swapMatch ? 'swappable' : ''}" data-swap-seat="${p.seat}" data-swap-meld="${mIdx}" title="${swapMatch ? 'Click to swap your natural tile for this Joker!' : ''}">${tilesHtml}</div>`;
+                    const cls = swapMatch ? 'swappable' : (hasJokerPro ? 'pro-joker-clickable' : '');
+                    const tip = swapMatch ? 'Click to swap your natural tile for this Joker!' : (hasJokerPro ? 'Click to swap matching natural tile for Joker' : '');
+                    return `<div class="meld-group ${cls}" style="${hasJokerPro ? 'cursor:pointer' : ''}" data-swap-seat="${p.seat}" data-swap-meld="${mIdx}" title="${tip}">${tilesHtml}</div>`;
                 }).join('');
 
                 const showSubBot = isDisconnected && this.mode === 'online' && this.isHost();
@@ -1001,13 +1047,14 @@
                     subBtn.onclick = () => this.socket.emit('mahj:subBotForSeat', { seat: Number(subBtn.dataset.subBot) });
                 }
 
-                // Bind direct Joker swap clicks on glowing opponent melds
-                el.querySelectorAll('.meld-group.swappable').forEach(groupEl => {
+                // Bind direct Joker swap clicks (glowing in Beginner, manual un-highlighted in Pro)
+                el.querySelectorAll('.meld-group.swappable, .meld-group.pro-joker-clickable').forEach(groupEl => {
                     groupEl.addEventListener('click', () => {
                         const tSeat = Number(groupEl.dataset.swapSeat);
                         const mIdx = Number(groupEl.dataset.swapMeld);
                         const sw = swaps.find(x => x.targetSeat === tSeat && x.meldIndex === mIdx);
                         if (sw) this.performJokerSwap(sw);
+                        else this.performJokerSwap({ targetSeat: tSeat, meldIndex: mIdx, naturalTileUid: null });
                     });
                 });
             }
@@ -1145,14 +1192,65 @@
                 const cw = st.claimWindow;
                 const discarder = st.players[cw.discarderSeat];
                 const isHeld = cw.heldBy !== null;
-                phasePill.textContent = isHeld ? `HOLD BY ${(cw.heldByName || 'PLAYER').toUpperCase()}` : 'CLAIM WINDOW';
+                const isPro = st.assistMode === 'pro';
+                phasePill.textContent = isHeld ? `HOLD BY ${(cw.heldByName || 'PLAYER').toUpperCase()}` : (isPro ? 'DISCARDED' : 'CLAIM WINDOW');
                 turnInd.textContent = `${discarder.name} discarded ${E.tileLabel(cw.tile.code)}`;
 
-                if (cw.myClaims.length > 0 && !cw.mySubmitted) {
-                    // Smart Pinned-Line Filter:
-                    // - Mahjong ALWAYS appears immediately.
-                    // - When a line is pinned, exposure helpers ONLY show claims matching your pinned line
-                    //   unless you tap Hold / Other Calls to pause and pivot!
+                // PRO / COMPETITIVE MODE: Neutral, spoiler-free manual Call / Hold / Pass bar (NEVER hints if you have a set!)
+                if (isPro && cw.canRespond && !cw.mySubmitted) {
+                    const holdLabel = holdTimerOff ? '✋ Hold' : '✋ Hold (30s)';
+                    const showHoldBtn = !isHeld || cw.heldBy !== st.viewerSeat;
+                    banner.classList.remove('hidden');
+                    banner.innerHTML = `
+                        <div class="action-info">
+                            <div class="tile-card sm latest-discard">${T.renderTileSVG(cw.tile, this.themeId)}</div>
+                            <div>
+                                <h4>${this.esc(discarder.name)} discarded ${E.tileLabel(cw.tile.code)}</h4>
+                                <p>${isHeld ? `Held by ${this.esc(cw.heldByName)}` : 'Pass, Hold to think, or Call if it completes a set or Mahjong.'}</p>
+                            </div>
+                        </div>
+                        <div class="action-btns">
+                            ${this.proCallMenuOpen ? `
+                                <button class="primary-btn tiny" data-claim="pong">Pong (3)</button>
+                                <button class="primary-btn tiny" data-claim="kong">Kong (4)</button>
+                                <button class="primary-btn tiny" data-claim="quint">Quint (5)</button>
+                                <button class="gold-pill tiny" data-claim="mahjong">Mahjong</button>
+                            ` : `<button class="primary-btn tiny" id="btnProOpenCall">Call Tile</button>`}
+                            ${showHoldBtn ? `<button class="hold-btn" id="btnClaimHold">${holdLabel}</button>` : ''}
+                            <button class="secondary-btn" style="padding:6px 12px;font-size:0.8rem" data-claim="pass">Pass</button>
+                        </div>
+                        ${!holdTimerOff ? '<div class="claim-timer-bar"><div class="claim-timer-fill" id="claimTimerFill" style="width:100%"></div></div>' : ''}
+                    `;
+                    const openCallBtn = document.getElementById('btnProOpenCall');
+                    if (openCallBtn) {
+                        openCallBtn.onclick = () => {
+                            this.proCallMenuOpen = true;
+                            this.renderPhaseAndBanner(st);
+                        };
+                    }
+                    banner.querySelectorAll('[data-claim]').forEach(btn => {
+                        btn.onclick = () => this.sendClaim(btn.dataset.claim);
+                    });
+                    const holdEl = document.getElementById('btnClaimHold');
+                    if (holdEl) holdEl.onclick = () => this.callHold();
+
+                    if (!holdTimerOff) {
+                        const durMs = isHeld ? 30000 : (st.holdTimerMode === '12s' ? 12000 : 30000);
+                        const startAt = isHeld ? (cw.heldAt || Date.now()) : (cw.openedAt || Date.now());
+                        const updateClaimBar = () => {
+                            const fill = document.getElementById('claimTimerFill');
+                            if (!fill) return;
+                            const rem = Math.max(0, durMs - (Date.now() - startAt));
+                            fill.style.width = `${(rem / durMs) * 100}%`;
+                        };
+                        updateClaimBar();
+                        this.claimTickTimer = setInterval(updateClaimBar, 150);
+                    }
+                    return;
+                }
+
+                // BEGINNER MODE: Guided Claim Helper (filtered to Pinned Line if committed)
+                if (!isPro && cw.myClaims.length > 0 && !cw.mySubmitted) {
                     const hasPin = !!this.pinnedPatternId;
                     const primaryClaims = [];
                     const offPinClaims = [];
@@ -1258,30 +1356,11 @@
             }
 
             if (st.phase === 'play_discard') {
+                // Keep board 100% steady — NO center discard popup! Discard via double-tap or the Discard button in your rack dock.
                 phasePill.textContent = isMyTurn ? 'YOUR TURN • DISCARD' : `${curPlayer.name.toUpperCase()}'S TURN`;
                 turnInd.textContent = isMyTurn
-                    ? (st.myCanDeclareMahjong ? 'YOU HAVE MAHJONG!' : 'Tap a tile to select, then tap it again or click Discard')
+                    ? (st.myHasBlank ? 'Double-tap a tile or click Discard (or click a discard to swap your Blank)' : 'Double-tap a tile or click Discard in your rack')
                     : `Waiting for ${curPlayer.name} to discard...`;
-                if (isMyTurn && this.selectedUids.length === 1) {
-                    const me = st.players[st.viewerSeat];
-                    const selTile = me && me.hand ? me.hand.find(t => t.uid === this.selectedUids[0]) : null;
-                    if (selTile) {
-                        banner.classList.remove('hidden');
-                        banner.innerHTML = `
-                            <div class="action-info">
-                                <div class="tile-card sm">${T.renderTileSVG(selTile, this.themeId)}</div>
-                                <div>
-                                    <h4>Discard ${this.esc(E.tileLabel(selTile.code))}?</h4>
-                                    <p>Click Discard or tap the tile again to throw it.</p>
-                                </div>
-                            </div>
-                            <div class="action-btns">
-                                <button class="primary-btn tiny" id="btnBannerDiscard">Discard ${this.esc(E.tileLabel(selTile.code))}</button>
-                            </div>
-                        `;
-                        document.getElementById('btnBannerDiscard').onclick = () => this.discardSelectedTile(selTile.uid);
-                    }
-                }
                 return;
             }
 
@@ -1305,11 +1384,22 @@
         renderDiscards(st) {
             document.getElementById('discardCount').textContent = st.discards.length;
             const pool = document.getElementById('discardPool');
+            const canBlankSwap = st.phase === 'play_discard' && st.currentTurn === st.viewerSeat && st.myHasBlank;
             pool.innerHTML = st.discards.map((d, idx) => {
                 const isLatest = idx === st.discards.length - 1;
                 const who = st.players[d.seat] ? st.players[d.seat].name : '';
-                return `<div class="tile-card sm ${isLatest ? 'latest-discard' : ''}" title="${this.esc(E.tileLabel(d.tile.code))} — ${this.esc(who)}">${T.renderTileSVG(d.tile, this.themeId)}</div>`;
+                const swappable = canBlankSwap && d.tile.code !== 'BL' && d.tile.code !== 'JK';
+                const tip = swappable
+                    ? `Click to swap your Blank for ${E.tileLabel(d.tile.code)}!`
+                    : `${E.tileLabel(d.tile.code)} — ${who}`;
+                return `<div class="tile-card sm ${isLatest ? 'latest-discard' : ''} ${swappable ? 'blank-swappable' : ''}" data-disc-idx="${idx}" title="${this.esc(tip)}">${T.renderTileSVG(d.tile, this.themeId)}</div>`;
             }).join('');
+
+            if (canBlankSwap) {
+                pool.querySelectorAll('.blank-swappable').forEach(el => {
+                    el.onclick = () => this.performBlankSwap(Number(el.dataset.discIdx));
+                });
+            }
             pool.scrollTop = pool.scrollHeight;
         }
 
@@ -1337,13 +1427,89 @@
         }
 
         renderSuggestionsAndBlueprint(me) {
-            const topHands = E.evaluateBestHands(me.hand || [], me.exposed || [], 5);
+            const st = this.state;
+            const isPro = st && st.assistMode === 'pro';
 
             const title = document.getElementById('pinnedTitle');
             const patInline = document.getElementById('pinnedPatternText');
             const away = document.getElementById('pinnedAway');
             const slotsEl = document.getElementById('pinnedSlots');
             const unpinBtn = document.getElementById('btnUnpinLine');
+            const bestSec = document.getElementById('bestLinesSection');
+            const pivotSec = document.getElementById('pivotLinesSection');
+
+            // ─── PRO / COMPETITIVE MODE: Minimal help! 1 Pinned Line + up to 2 manual Pivot Lines, NO checkmarks, NO auto-progress ───
+            if (isPro) {
+                bestSec.classList.add('hidden');
+                pivotSec.classList.remove('hidden');
+                away.classList.add('hidden');
+
+                if (!this.pinnedPatternId) {
+                    title.textContent = 'No primary line pinned';
+                    patInline.classList.add('hidden');
+                    patInline.innerHTML = '';
+                    unpinBtn.classList.add('hidden');
+                    slotsEl.innerHTML = '<span class="pinned-empty-hint">Pro Mode: Open the <strong>2026 Card</strong> to pin your primary line and pick up to 2 pivot lines. No auto-checkmarks or hints.</span>';
+                } else {
+                    const rawPat = E.PARLOR_CARD.find(p => p.id === this.pinnedPatternId);
+                    unpinBtn.classList.remove('hidden');
+                    if (rawPat) {
+                        title.textContent = `${rawPat.section} (${rawPat.points} pts${rawPat.concealed ? ' • C' : ''})`;
+                        patInline.classList.remove('hidden');
+                        patInline.innerHTML = rawPat.display
+                            .map(seg => `<span class="seg-${seg.color}">${seg.text}</span>`)
+                            .join('');
+                        slotsEl.innerHTML = `<span class="pinned-empty-hint">${this.esc(rawPat.note)}</span>`;
+                    }
+                }
+
+                // Render up to 2 manual Pivot Lines
+                const pivotListEl = document.getElementById('pivotLinesList');
+                if (this.pivotPatternIds.length === 0) {
+                    pivotListEl.innerHTML = '<span class="pinned-empty-hint">None picked — open 2026 Card and tap <strong>Pivot</strong> on up to 2 backup lines.</span>';
+                } else {
+                    pivotListEl.innerHTML = this.pivotPatternIds.map((pid, idx) => {
+                        const pat = E.PARLOR_CARD.find(p => p.id === pid);
+                        if (!pat) return '';
+                        const segs = pat.display.map(seg => `<span class="seg-${seg.color}">${seg.text}</span>`).join('');
+                        return `
+                            <div class="best-line-chip">
+                                <span>P${idx + 1} ${pat.section}</span>
+                                <span class="best-line-pattern">${segs}</span>
+                                <button class="best-line-pin-btn" data-promote-pivot="${pid}" title="Switch this pivot to your primary pinned line">Commit</button>
+                                <button class="tiny-btn" style="padding:2px 6px" data-remove-pivot="${pid}" title="Remove pivot">✕</button>
+                            </div>
+                        `;
+                    }).join('');
+
+                    pivotListEl.querySelectorAll('[data-promote-pivot]').forEach(btn => {
+                        btn.onclick = () => {
+                            const nextPrimary = btn.dataset.promotePivot;
+                            const oldPrimary = this.pinnedPatternId;
+                            this.pivotPatternIds = this.pivotPatternIds.filter(id => id !== nextPrimary);
+                            if (oldPrimary && oldPrimary !== nextPrimary && this.pivotPatternIds.length < 2) {
+                                this.pivotPatternIds.push(oldPrimary);
+                            }
+                            this.pinnedPatternId = nextPrimary;
+                            this.renderGame();
+                            this.showToast('Pivoted! Primary pinned line updated.');
+                        };
+                    });
+                    pivotListEl.querySelectorAll('[data-remove-pivot]').forEach(btn => {
+                        btn.onclick = () => {
+                            const rem = btn.dataset.removePivot;
+                            this.pivotPatternIds = this.pivotPatternIds.filter(id => id !== rem);
+                            this.renderGame();
+                        };
+                    });
+                }
+                return;
+            }
+
+            // ─── BEGINNER MODE: Full Guided Blueprint + Best Lines Below ───
+            bestSec.classList.remove('hidden');
+            pivotSec.classList.add('hidden');
+            const topHands = E.evaluateBestHands(me.hand || [], me.exposed || [], 5);
 
             // ROW 1: Committed Pinned Line — NEVER auto-swaps!
             if (!this.pinnedPatternId) {
@@ -1383,7 +1549,6 @@
                         return `<span class="bp-group">${chips}</span>`;
                     }).join('');
                 } else if (rawPat) {
-                    // Keep showing their committed line even if exposures made it blocked — NEVER auto-swap!
                     title.textContent = `${rawPat.section} (${rawPat.points} pts)`;
                     patInline.classList.remove('hidden');
                     patInline.innerHTML = rawPat.display
@@ -1470,23 +1635,35 @@
         }
 
         updateSelectionVisuals() {
-            // Update .selected class in-place WITHOUT destroying DOM elements, so rapid double-taps NEVER miss!
+            // Update .selected class & dock Discard button IN PLACE — NEVER rebuild rack or trigger board popups!
             const selSet = new Set(this.selectedUids);
             document.querySelectorAll('#myHandRack .tile-card').forEach(el => {
                 el.classList.toggle('selected', selSet.has(el.dataset.uid));
             });
             this.updateDiscardButtonUI();
-            if (this.state) {
+            if (this.state && this.state.phase === 'charleston') {
                 this.renderPhaseAndBanner(this.state);
             }
         }
 
         renderMyRack(st, me) {
+            const isPro = st.assistMode === 'pro';
+            const isMyDiscard = st.phase === 'play_discard' && st.currentTurn === st.viewerSeat;
             const isCharlestonSelect = st.phase === 'charleston' && st.charleston && !st.charleston.submitted && st.charleston.type !== 'vote';
 
             // Contextual Dock Action Buttons
-            document.getElementById('btnDeclareMahjong').classList.toggle('hidden', !st.myCanDeclareMahjong);
-            document.getElementById('btnJokerSwap').classList.toggle('hidden', !(st.myJokerSwaps && st.myJokerSwaps.length > 0));
+            const mjBtn = document.getElementById('btnDeclareMahjong');
+            if (isPro) {
+                // Pro Mode: calm, always-available manual Mahjong button on your discard turn (never spoils!)
+                mjBtn.classList.toggle('hidden', !isMyDiscard);
+                mjBtn.classList.add('pro-manual');
+                mjBtn.textContent = 'Mahjong';
+            } else {
+                mjBtn.classList.toggle('hidden', !st.myCanDeclareMahjong);
+                mjBtn.classList.remove('pro-manual');
+                mjBtn.textContent = '★ MAHJONG! ★';
+            }
+            document.getElementById('btnJokerSwap').classList.toggle('hidden', isPro || !(st.myJokerSwaps && st.myJokerSwaps.length > 0));
             this.updateDiscardButtonUI();
 
             // My Exposed Melds
@@ -1495,15 +1672,18 @@
                 expArea.classList.remove('hidden');
                 const swaps = st.myJokerSwaps || [];
                 expArea.innerHTML = me.exposed.map((m, mIdx) => {
-                    const swapMatch = swaps.find(sw => sw.targetSeat === st.viewerSeat && sw.meldIndex === mIdx);
+                    const swapMatch = !isPro && swaps.find(sw => sw.targetSeat === st.viewerSeat && sw.meldIndex === mIdx);
+                    const hasJokerPro = isPro && isMyDiscard && m.tiles.some(t => t.code === 'JK');
                     const tilesHtml = m.tiles.map(t => `<div class="tile-card sm">${T.renderTileSVG(t, this.themeId)}</div>`).join('');
-                    return `<div class="meld-group ${swapMatch ? 'swappable' : ''}" data-my-meld="${mIdx}">${tilesHtml}</div>`;
+                    const cls = swapMatch ? 'swappable' : (hasJokerPro ? 'pro-joker-clickable' : '');
+                    return `<div class="meld-group ${cls}" style="${hasJokerPro ? 'cursor:pointer' : ''}" data-my-meld="${mIdx}">${tilesHtml}</div>`;
                 }).join('');
-                expArea.querySelectorAll('.meld-group.swappable').forEach(g => {
+                expArea.querySelectorAll('.meld-group.swappable, .meld-group.pro-joker-clickable').forEach(g => {
                     g.onclick = () => {
                         const mIdx = Number(g.dataset.myMeld);
                         const sw = swaps.find(x => x.targetSeat === st.viewerSeat && x.meldIndex === mIdx);
                         if (sw) this.performJokerSwap(sw);
+                        else this.performJokerSwap({ targetSeat: st.viewerSeat, meldIndex: mIdx, naturalTileUid: null });
                     };
                 });
             } else {
@@ -1521,7 +1701,7 @@
                 const isSelected = this.selectedUids.includes(tile.uid);
                 const isNew = tile.uid === st.lastDrawnUid;
                 const isRec = receivedSet.has(tile.uid);
-                const isDisabled = isCharlestonSelect && tile.code === 'JK';
+                const isDisabled = isCharlestonSelect && (tile.code === 'JK' || tile.code === 'BL');
                 const classes = [
                     'tile-card',
                     isSelected ? 'selected' : '',
@@ -1624,8 +1804,8 @@
 
             // Charleston / Courtesy selection
             if (st.phase === 'charleston' && st.charleston && !st.charleston.submitted && st.charleston.type !== 'vote') {
-                if (code === 'JK') {
-                    this.showToast('Jokers cannot be passed in the Charleston!');
+                if (code === 'JK' || code === 'BL') {
+                    this.showToast('Jokers and Blanks cannot be passed in the Charleston!');
                     return;
                 }
                 const maxSel = st.charleston.type === 'courtesy' ? 3 : (3 - this.blindCount);
@@ -1679,9 +1859,10 @@
                 };
             });
 
-            // Compute live distance per pattern if currently in a game
+            // Compute live distance per pattern ONLY in Beginner mode (Pro mode gives zero auto-hints!)
+            const isPro = !!(this.state && this.state.assistMode === 'pro');
             const distMap = {};
-            if (this.state) {
+            if (this.state && !isPro) {
                 const me = this.state.players[this.state.viewerSeat];
                 const evals = E.evaluateBestHands(me.hand || [], me.exposed || []);
                 for (const ev of evals) distMap[ev.patternId] = ev.missing;
@@ -1698,6 +1879,7 @@
                 html += `<div class="card-sec-heading">${sec.name} <span>${sec.subtitle}</span></div>`;
                 for (const pat of lines) {
                     const isPinned = this.pinnedPatternId === pat.id;
+                    const isPivot = this.pivotPatternIds.includes(pat.id);
                     const segs = pat.display.map(seg => `<span class="seg-${seg.color}">${seg.text}</span>`).join('');
                     const dist = distMap[pat.id];
                     html += `
@@ -1709,8 +1891,9 @@
                             <div class="card-line-right">
                                 ${pat.concealed ? '<span class="concealed-badge">C</span>' : ''}
                                 <span class="pts-badge">${pat.points}</span>
-                                ${typeof dist === 'number' ? `<span class="dist-badge">${dist === 0 ? 'WIN!' : `${dist} away`}</span>` : ''}
+                                ${!isPro && typeof dist === 'number' ? `<span class="dist-badge">${dist === 0 ? 'WIN!' : `${dist} away`}</span>` : ''}
                                 ${this.state ? `<button class="pin-btn ${isPinned ? 'active' : ''}" data-pin-id="${pat.id}">${isPinned ? 'Pinned' : 'Pin'}</button>` : ''}
+                                ${this.state && isPro ? `<button class="pivot-btn ${isPivot ? 'active' : ''}" data-pivot-id="${pat.id}">${isPivot ? 'Pivot ✓' : 'Pivot'}</button>` : ''}
                             </div>
                         </div>
                     `;
@@ -1722,9 +1905,34 @@
                 btn.onclick = () => {
                     const pid = btn.dataset.pinId;
                     this.pinnedPatternId = (this.pinnedPatternId === pid) ? null : pid;
+                    // Don't duplicate pinned line inside pivots
+                    if (this.pinnedPatternId) {
+                        this.pivotPatternIds = this.pivotPatternIds.filter(id => id !== this.pinnedPatternId);
+                    }
                     this.renderCardModal();
                     if (this.state) this.renderGame();
-                    this.showToast(this.pinnedPatternId ? 'Hand pinned above your rack!' : 'Auto-tracking best suggested hand.');
+                    this.showToast(this.pinnedPatternId ? 'Primary line pinned!' : 'Primary line unpinned.');
+                };
+            });
+
+            listEl.querySelectorAll('[data-pivot-id]').forEach(btn => {
+                btn.onclick = () => {
+                    const pid = btn.dataset.pivotId;
+                    if (pid === this.pinnedPatternId) {
+                        this.showToast('That line is already your primary pinned line.');
+                        return;
+                    }
+                    if (this.pivotPatternIds.includes(pid)) {
+                        this.pivotPatternIds = this.pivotPatternIds.filter(id => id !== pid);
+                    } else {
+                        if (this.pivotPatternIds.length >= 2) {
+                            this.pivotPatternIds.shift();
+                        }
+                        this.pivotPatternIds.push(pid);
+                    }
+                    this.renderCardModal();
+                    if (this.state) this.renderGame();
+                    this.showToast(`Pivot lines: ${this.pivotPatternIds.length}/2`);
                 };
             });
         }
@@ -1751,7 +1959,7 @@
                     </p>
                 `;
             } else {
-                const check = E.verifyFairShuffle(f.seed, f.initialWallOrder, f.commitmentHash);
+                const check = E.verifyFairShuffle(f.seed, f.initialWallOrder, f.commitmentHash, f.blankCount);
                 const first30 = f.initialWallOrder.slice(0, 30).map(t => E.shortTileLabel(t.code)).join(' • ');
                 body.innerHTML = `
                     <div class="${check.valid ? 'verify-ok' : 'concealed-badge'}">

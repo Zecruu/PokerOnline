@@ -59,11 +59,27 @@
               <span>Fill empty seats with Fair AI Bots</span>
             </label>
             <div class="select-row">
+              <label for="createAssistModeSelect">Mode</label>
+              <select id="createAssistModeSelect">
+                <option value="beginner" selected>Beginner (Guided Help)</option>
+                <option value="pro">Pro / Competitive (Minimal)</option>
+              </select>
+            </div>
+            <div class="select-row">
               <label for="createHoldTimerSelect">Hold Timer</label>
               <select id="createHoldTimerSelect">
                 <option value="30s" selected>30s Hold Timer</option>
                 <option value="off">No Timer (Unlimited)</option>
                 <option value="12s">Fast (12s)</option>
+              </select>
+            </div>
+            <div class="select-row">
+              <label for="createBlanksSelect">Blank Tiles</label>
+              <select id="createBlanksSelect">
+                <option value="0" selected>Off (152 tiles)</option>
+                <option value="2">2 Blanks (154)</option>
+                <option value="4">4 Blanks (156)</option>
+                <option value="6">6 Blanks (158)</option>
               </select>
             </div>
             <button id="btnCreateRoom" class="primary-btn full">Create Private Table</button>
@@ -97,6 +113,13 @@
               <button class="seg-btn active" data-seats="4">4P</button>
             </div>
             <div class="select-row">
+              <label for="soloAssistModeSelect">Mode</label>
+              <select id="soloAssistModeSelect">
+                <option value="beginner" selected>Beginner (Guided Help)</option>
+                <option value="pro">Pro / Competitive (Minimal)</option>
+              </select>
+            </div>
+            <div class="select-row">
               <label for="soloCharlestonSelect">Charleston</label>
               <select id="soloCharlestonSelect">
                 <option value="full">Full Charleston</option>
@@ -110,6 +133,15 @@
                 <option value="30s" selected>30s Hold Timer</option>
                 <option value="off">No Timer (Unlimited)</option>
                 <option value="12s">Fast (12s)</option>
+              </select>
+            </div>
+            <div class="select-row">
+              <label for="soloBlanksSelect">Blank Tiles</label>
+              <select id="soloBlanksSelect">
+                <option value="0" selected>Off (152 tiles)</option>
+                <option value="2">2 Blanks (154)</option>
+                <option value="4">4 Blanks (156)</option>
+                <option value="6">6 Blanks (158)</option>
               </select>
             </div>
             <button id="btnStartSolo" class="secondary-btn full">Start Solo Table</button>
@@ -166,6 +198,13 @@
           </label>
         </div>
         <div class="setting-row">
+          <span>Mode</span>
+          <select id="lobbyAssistModeSelect">
+            <option value="beginner">Beginner (Guided Help)</option>
+            <option value="pro">Pro / Competitive (Minimal)</option>
+          </select>
+        </div>
+        <div class="setting-row">
           <span>Charleston</span>
           <select id="lobbyCharlestonSelect">
             <option value="full">Full Charleston</option>
@@ -179,6 +218,15 @@
             <option value="30s">30s Hold Timer</option>
             <option value="off">No Timer (Unlimited)</option>
             <option value="12s">Fast (12s)</option>
+          </select>
+        </div>
+        <div class="setting-row">
+          <span>Blank Tiles</span>
+          <select id="lobbyBlanksSelect">
+            <option value="0">Off (152 tiles)</option>
+            <option value="2">2 Blanks (154)</option>
+            <option value="4">4 Blanks (156)</option>
+            <option value="6">6 Blanks (158)</option>
           </select>
         </div>
       </div>
@@ -197,7 +245,8 @@
       <header class="game-topbar">
         <div class="topbar-left">
           <button id="btnExitGame" class="icon-pill" title="Leave Table">←</button>
-          <div class="meta-chip" id="hudRoomChip">SOLO</div>
+          <div class="meta-chip" id="hudRoomChip" title="Click to copy invite/rejoin link" style="cursor:pointer">SOLO</div>
+          <div class="meta-chip" id="hudModeChip">BEGINNER</div>
           <div class="meta-chip">Rd <strong id="hudRound">1</strong></div>
           <div class="meta-chip wall-chip">Wall <strong id="hudWall">152</strong></div>
         </div>
@@ -271,10 +320,16 @@
           <div id="pinnedSlots" class="pinned-slots"></div>
         </div>
 
-        <!-- Row 2: Best Lines for Your Rack (Always visible directly below Pinned Line) -->
+        <!-- Row 2 (Beginner Mode): Best Lines for Your Rack -->
         <div id="bestLinesSection" class="best-lines-section">
           <span class="best-lines-label">✨ Best Lines</span>
           <div id="bestLinesList" class="best-lines-list"></div>
+        </div>
+
+        <!-- Row 2 (Pro Mode): 2 Manually Chosen Pivot Lines (zero auto-help) -->
+        <div id="pivotLinesSection" class="best-lines-section hidden">
+          <span class="best-lines-label">⇄ Pivot Lines (2)</span>
+          <div id="pivotLinesList" class="best-lines-list"></div>
         </div>
       </section>
 

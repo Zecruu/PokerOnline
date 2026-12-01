@@ -168,9 +168,11 @@
         TILE_SORT_ORDER['DW'] = idx++;
         TILE_SORT_ORDER['FL'] = idx++;
         TILE_SORT_ORDER['JK'] = idx++;
+        TILE_SORT_ORDER['BL'] = idx++;
     })();
 
-    function createFullTileSet() {
+    function createFullTileSet(blankCount) {
+        const blanks = [0, 2, 4, 6].includes(Number(blankCount)) ? Number(blankCount) : 0;
         const tiles = [];
         let idCounter = 0;
         const push = (code, suit, rank, variant) => {
@@ -211,13 +213,18 @@
         for (let copy = 0; copy < 8; copy++) {
             push('JK', 'JK', 'J', copy);
         }
-        return tiles; // Strictly 152 tiles
+        // Optional House Rule: 0, 2, 4, or 6 Blank tiles
+        for (let copy = 0; copy < blanks; copy++) {
+            push('BL', 'BL', 'BL', copy);
+        }
+        return tiles; // 152 + blankCount tiles
     }
 
-    function createFairShuffle(providedSeedHex) {
+    function createFairShuffle(providedSeedHex, blankCount) {
+        const blanks = [0, 2, 4, 6].includes(Number(blankCount)) ? Number(blankCount) : 0;
         const seed = providedSeedHex || generateCryptoSeedHex();
         const rng = createSeededCSPRNG(seed);
-        const wall = createFullTileSet();
+        const wall = createFullTileSet(blanks);
 
         // Fisher-Yates shuffle with unbiased rejection sampling
         for (let i = wall.length - 1; i > 0; i--) {
@@ -229,11 +236,14 @@
 
         const wallFingerprint = wall.map(t => t.uid + ':' + t.code).join(',');
         const commitmentHash = sha256Hex(seed + '|' + wallFingerprint);
-        return { seed, wall, commitmentHash, wallFingerprint, rng };
+        return { seed, wall, commitmentHash, wallFingerprint, rng, blankCount: blanks };
     }
 
-    function verifyFairShuffle(seed, wallOrder, expectedCommitmentHash) {
-        const recomputed = createFairShuffle(seed);
+    function verifyFairShuffle(seed, wallOrder, expectedCommitmentHash, blankCount) {
+        const blanks = typeof blankCount === 'number'
+            ? blankCount
+            : Math.max(0, (wallOrder ? wallOrder.length : 152) - 152);
+        const recomputed = createFairShuffle(seed, blanks);
         const matchesOrder = recomputed.wall.length === wallOrder.length &&
             recomputed.wall.every((t, i) => t.uid === wallOrder[i].uid && t.code === wallOrder[i].code);
         const matchesHash = recomputed.commitmentHash === expectedCommitmentHash;
@@ -249,6 +259,7 @@
         if (!code) return '?';
         if (code === 'FL') return 'Flower';
         if (code === 'JK') return 'Joker';
+        if (code === 'BL') return 'Blank';
         if (code === 'DR') return 'Red Dragon';
         if (code === 'DG') return 'Green Dragon';
         if (code === 'DW') return 'Soap (0)';
@@ -264,6 +275,7 @@
     function shortTileLabel(code) {
         if (code === 'FL') return 'F';
         if (code === 'JK') return 'JKR';
+        if (code === 'BL') return 'BLK';
         if (code === 'DR') return 'RD';
         if (code === 'DG') return 'GD';
         if (code === 'DW') return '0/W';
@@ -1086,7 +1098,7 @@
      */
     function getLegalClaims(concealedTiles, exposedMelds, discardTile) {
         const claims = [];
-        if (!discardTile || discardTile.code === 'JK') return claims;
+        if (!discardTile || discardTile.code === 'JK' || discardTile.code === 'BL') return claims;
 
         // 1. Check Mahjong claim on discard
         const withDiscard = concealedTiles.concat([discardTile]);
@@ -1259,6 +1271,10 @@
                     utility[t.uid] = 1000; // Never discard a Joker
                     continue;
                 }
+                if (t.code === 'BL') {
+                    utility[t.uid] = 850; // Keep Blank to swap for any needed discard!
+                    continue;
+                }
                 let score = 0;
                 topHands.forEach((h, rank) => {
                     const weight = (rank === 0 ? 12 : (rank === 1 ? 5 : 2)) / Math.max(1, h.missing);
@@ -1285,7 +1301,7 @@
 
         chooseCharlestonPass(hand) {
             const { utility } = this.scoreHandTiles(hand, [], [], []);
-            const passable = hand.filter(t => t.code !== 'JK');
+            const passable = hand.filter(t => t.code !== 'JK' && t.code !== 'BL');
             passable.sort((a, b) => (utility[a.uid] || 0) - (utility[b.uid] || 0));
             return passable.slice(0, 3).map(t => t.uid);
         },
@@ -1376,6 +1392,8 @@
             this.seatCount = players.length;
             this.charlestonMode = opts.charlestonMode || 'full';
             this.holdTimerMode = ['30s', 'off', '12s'].includes(opts.holdTimerMode) ? opts.holdTimerMode : '30s';
+            this.assistMode = (opts.assistMode === 'pro') ? 'pro' : 'beginner';
+            this.blankCount = [0, 2, 4, 6].includes(Number(opts.blankCount)) ? Number(opts.blankCount) : 0;
             this.roundNumber = opts.roundNumber || 1;
             this.scores = Object.assign({}, opts.scores || {});
             for (const p of players) {
@@ -1383,7 +1401,7 @@
             }
 
             // Pure Cryptographic Unbiased Shuffle
-            const shuffle = createFairShuffle(opts.seed);
+            const shuffle = createFairShuffle(opts.seed, this.blankCount);
             this.seed = shuffle.seed;
             this.commitmentHash = shuffle.commitmentHash;
             this.initialWallOrder = shuffle.wall.map(t => ({ uid: t.uid, code: t.code }));
@@ -1476,7 +1494,7 @@
             for (const uid of tileUids) {
                 const t = player.hand.find(x => x.uid === uid);
                 if (!t) return { ok: false, error: 'Tile not in your hand.' };
-                if (t.code === 'JK') return { ok: false, error: 'Jokers cannot be passed in the Charleston!' };
+                if (t.code === 'JK' || t.code === 'BL') return { ok: false, error: 'Jokers and Blanks cannot be passed in the Charleston!' };
                 selectedTiles.push(t);
             }
 
@@ -1515,14 +1533,14 @@
                     const pool = incoming[s];
                     let moved = 0;
                     for (let i = pool.length - 1; i >= 0 && moved < b; i--) {
-                        if (pool[i].code !== 'JK') {
+                        if (pool[i].code !== 'JK' && pool[i].code !== 'BL') {
                             incoming[target].push(pool.splice(i, 1)[0]);
                             moved++;
                         }
                     }
-                    // If incoming had Jokers so fewer than b non-jokers were available, take non-jokers from sender's hand
+                    // If incoming had Jokers/Blanks so fewer than b passable tiles were available, take passable from sender's hand
                     while (moved < b) {
-                        const fallbackIdx = this.players[s].hand.findIndex(t => t.code !== 'JK');
+                        const fallbackIdx = this.players[s].hand.findIndex(t => t.code !== 'JK' && t.code !== 'BL');
                         if (fallbackIdx === -1) break;
                         incoming[target].push(this.players[s].hand.splice(fallbackIdx, 1)[0]);
                         moved++;
@@ -1583,7 +1601,7 @@
             for (const uid of tileUids) {
                 const t = player.hand.find(x => x.uid === uid);
                 if (!t) return { ok: false, error: 'Tile not in hand.' };
-                if (t.code === 'JK') return { ok: false, error: 'Jokers cannot be passed in Courtesy Pass!' };
+                if (t.code === 'JK' || t.code === 'BL') return { ok: false, error: 'Jokers and Blanks cannot be passed in Courtesy Pass!' };
             }
 
             this.charlestonSubmissions[seat] = { tileUids: tileUids.slice() };
@@ -1653,8 +1671,10 @@
             const jokerIdx = meld.tiles.findIndex(t => t.code === 'JK');
             if (jokerIdx === -1) return { ok: false, error: 'No Joker in that exposure.' };
 
-            const handIdx = player.hand.findIndex(t => t.uid === naturalTileUid);
-            if (handIdx === -1) return { ok: false, error: 'Natural tile not found in your hand.' };
+            const handIdx = naturalTileUid
+                ? player.hand.findIndex(t => t.uid === naturalTileUid)
+                : player.hand.findIndex(t => t.code === meld.code);
+            if (handIdx === -1) return { ok: false, error: `You need a natural ${tileLabel(meld.code)} in your hand to swap for that Joker.` };
             const natTile = player.hand[handIdx];
             if (natTile.code !== meld.code) return { ok: false, error: `Requires ${tileLabel(meld.code)} to swap.` };
 
@@ -1665,6 +1685,29 @@
             this.lastDrawnUid = jokerTile.uid;
             this.log(`${player.name} swapped ${tileLabel(natTile.code)} for ${target.name}'s exposed Joker!`);
             return { ok: true, jokerTile };
+        }
+
+        swapBlank(seat, discardIndex, blankTileUid) {
+            if (this.phase !== 'play_discard') return { ok: false, error: 'You can only swap a Blank on your turn before discarding.' };
+            if (seat !== this.currentTurn) return { ok: false, error: 'Not your turn.' };
+            const player = this.players[seat];
+            const disc = this.discards[discardIndex];
+            if (!disc || !disc.tile) return { ok: false, error: 'Discard tile not found.' };
+            if (disc.tile.code === 'BL' || disc.tile.code === 'JK') {
+                return { ok: false, error: 'You cannot swap a Blank for another Blank or Joker.' };
+            }
+            const blankIdx = blankTileUid
+                ? player.hand.findIndex(t => t.uid === blankTileUid && t.code === 'BL')
+                : player.hand.findIndex(t => t.code === 'BL');
+            if (blankIdx === -1) return { ok: false, error: 'You do not have a Blank tile in your rack.' };
+
+            const blankTile = player.hand[blankIdx];
+            const takenTile = disc.tile;
+            disc.tile = blankTile; // Blank stays face-up dead in discard pile
+            player.hand[blankIdx] = takenTile;
+            this.lastDrawnUid = takenTile.uid;
+            this.log(`${player.name} swapped a Blank for ${tileLabel(takenTile.code)} from the discard pile!`);
+            return { ok: true, takenTile };
         }
 
         declareSelfMahjong(seat) {
@@ -1693,20 +1736,27 @@
 
             // Check if any OTHER player has a legal claim on this discard
             const eligible = {};
+            const openSeats = new Set();
             for (let s = 0; s < this.seatCount; s++) {
                 if (s === seat) continue;
                 const claims = getLegalClaims(this.players[s].hand, this.players[s].exposed, tile);
                 if (claims.length > 0) {
                     eligible[s] = claims;
+                    openSeats.add(s);
+                } else if (this.assistMode === 'pro' && !this.players[s].isBot && tile.code !== 'JK' && tile.code !== 'BL') {
+                    // In Pro/Competitive mode, ALWAYS open a neutral Call/Pass window for non-discarding humans
+                    // so the game NEVER leaks or hints whether a discard completes a set!
+                    openSeats.add(s);
                 }
             }
 
-            if (Object.keys(eligible).length > 0) {
+            if (openSeats.size > 0) {
                 this.phase = 'claim_window';
                 this.pendingDiscard = {
                     seat,
                     tile,
                     eligible,
+                    openSeats: Array.from(openSeats),
                     responses: {},
                     openedAt: Date.now(),
                     heldBy: null,
@@ -1757,21 +1807,23 @@
             if (this.phase !== 'claim_window' || !this.pendingDiscard) {
                 return { ok: false, error: 'No active claim window.' };
             }
-            const eligibleClaims = this.pendingDiscard.eligible[seat];
-            if (!eligibleClaims) return { ok: false, error: 'No legal claim available for your seat.' };
+            const openSeats = this.pendingDiscard.openSeats || Object.keys(this.pendingDiscard.eligible).map(Number);
+            if (!openSeats.includes(seat)) return { ok: false, error: 'You cannot claim your own discard.' };
             if (this.pendingDiscard.responses[seat]) return { ok: false, error: 'Already responded.' };
 
+            const eligibleClaims = this.pendingDiscard.eligible[seat] || [];
             if (claimType !== 'pass') {
                 const match = eligibleClaims.find(c => c.type === claimType);
-                if (!match) return { ok: false, error: `Illegal claim type: ${claimType}` };
+                if (!match) {
+                    return { ok: false, error: `You do not have the matching tiles for a legal ${claimType.toUpperCase()} on ${tileLabel(this.pendingDiscard.tile.code)}.` };
+                }
                 this.pendingDiscard.responses[seat] = { type: claimType, claim: match };
             } else {
                 this.pendingDiscard.responses[seat] = { type: 'pass' };
             }
 
-            // Check if all eligible seats have responded
-            const allResponded = Object.keys(this.pendingDiscard.eligible)
-                .every(s => !!this.pendingDiscard.responses[Number(s)]);
+            // Check if all open seats have responded
+            const allResponded = openSeats.every(s => !!this.pendingDiscard.responses[s]);
             if (allResponded) {
                 this._resolveClaimWindow();
             }
@@ -1780,8 +1832,8 @@
 
         forceExpireClaimWindow() {
             if (this.phase !== 'claim_window' || !this.pendingDiscard) return;
-            for (const sStr of Object.keys(this.pendingDiscard.eligible)) {
-                const s = Number(sStr);
+            const openSeats = this.pendingDiscard.openSeats || Object.keys(this.pendingDiscard.eligible).map(Number);
+            for (const s of openSeats) {
                 if (!this.pendingDiscard.responses[s]) {
                     this.pendingDiscard.responses[s] = { type: 'pass' };
                 }
@@ -1997,6 +2049,23 @@
                             return true;
                         }
                     }
+                    // Check beneficial Blank exchange (if bot holds a Blank and a useful tile is in discards)
+                    const blankInHand = cur.hand.find(t => t.code === 'BL');
+                    if (blankInHand && this.discards.length > 0) {
+                        const topBefore = evaluateBestHands(cur.hand, cur.exposed, 1)[0];
+                        if (topBefore && topBefore.neededCodes && topBefore.neededCodes.length > 0) {
+                            const needSet = new Set(topBefore.neededCodes);
+                            const matchIdx = this.discards.findIndex(d => d.tile && d.tile.code !== 'BL' && d.tile.code !== 'JK' && needSet.has(d.tile.code));
+                            if (matchIdx !== -1) {
+                                this.swapBlank(cur.seat, matchIdx, blankInHand.uid);
+                                const winAfterBlank = checkMahjong(cur.hand, cur.exposed);
+                                if (winAfterBlank) {
+                                    this.declareSelfMahjong(cur.seat);
+                                    return true;
+                                }
+                            }
+                        }
+                    }
                     const discardUid = MahjBot.chooseDiscard(
                         cur.hand,
                         cur.exposed,
@@ -2031,16 +2100,22 @@
                 hasSubmittedCharleston: this.phase === 'charleston' && this.charlestonSubmissions[s] !== undefined
             }));
 
+            const isPro = this.assistMode === 'pro';
             let myLegalClaims = [];
             let myClaimSubmitted = false;
+            let myCanRespondClaim = false;
             if (this.phase === 'claim_window' && this.pendingDiscard) {
-                myLegalClaims = this.pendingDiscard.eligible[viewerSeat] || [];
+                const openSeats = this.pendingDiscard.openSeats || Object.keys(this.pendingDiscard.eligible).map(Number);
+                myCanRespondClaim = openSeats.includes(viewerSeat);
+                // In Pro mode, NEVER leak which claims are legal!
+                myLegalClaims = isPro ? [] : (this.pendingDiscard.eligible[viewerSeat] || []);
                 myClaimSubmitted = !!this.pendingDiscard.responses[viewerSeat];
             }
 
             let myCanDeclareMahjong = false;
             let myJokerSwaps = [];
-            if (this.phase === 'play_discard' && this.currentTurn === viewerSeat && viewer) {
+            const myHasBlank = !!(viewer && viewer.hand && viewer.hand.some(t => t.code === 'BL'));
+            if (!isPro && this.phase === 'play_discard' && this.currentTurn === viewerSeat && viewer) {
                 myCanDeclareMahjong = !!checkMahjong(viewer.hand, viewer.exposed);
                 myJokerSwaps = getLegalJokerSwaps(viewer.hand, this.players);
             }
@@ -2049,6 +2124,8 @@
 
             return {
                 phase: this.phase,
+                assistMode: this.assistMode,
+                blankCount: this.blankCount,
                 roundNumber: this.roundNumber,
                 seatCount: this.seatCount,
                 dealerSeat: this.dealerSeat,
@@ -2073,6 +2150,7 @@
                 claimWindow: this.pendingDiscard ? {
                     discarderSeat: this.pendingDiscard.seat,
                     tile: this.pendingDiscard.tile,
+                    canRespond: myCanRespondClaim,
                     myClaims: myLegalClaims,
                     mySubmitted: myClaimSubmitted,
                     openedAt: this.pendingDiscard.openedAt,
@@ -2085,6 +2163,7 @@
                 tableHold: this.tableHold,
                 myCanDeclareMahjong,
                 myJokerSwaps,
+                myHasBlank,
                 winner: this.winner,
                 wallGame: this.wallGame,
                 roundScoreDelta: this.roundScoreDelta,
@@ -2092,6 +2171,7 @@
                 // Provably Fair Cryptographic Commitment (seed + full wall revealed ONLY when round ends!)
                 fairness: {
                     commitmentHash: this.commitmentHash,
+                    blankCount: this.blankCount,
                     revealed: isRoundOver,
                     seed: isRoundOver ? this.seed : null,
                     initialWallOrder: isRoundOver ? this.initialWallOrder : null
