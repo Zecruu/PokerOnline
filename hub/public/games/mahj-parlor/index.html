@@ -217,30 +217,31 @@
         </div>
       </main>
 
-      <!-- Pinned Hand Blueprint Strip (Mahj Parlour signature helper) -->
-      <section id="pinnedStrip" class="pinned-strip">
-        <div class="pinned-meta">
-          <span id="pinnedBadge" class="pinned-badge">Suggested</span>
-          <strong id="pinnedTitle">Analyzing rack...</strong>
-          <span id="pinnedAway" class="away-pill">-- away</span>
+      <!-- Always-Visible Pinned Hand Blueprint Card -->
+      <section id="pinnedStrip" class="pinned-card">
+        <div class="pinned-top-row">
+          <div class="pinned-meta">
+            <span id="pinnedBadge" class="pinned-badge">Suggested</span>
+            <strong id="pinnedTitle">Analyzing rack...</strong>
+            <span id="pinnedPatternText" class="pinned-pattern-inline"></span>
+            <span id="pinnedAway" class="away-pill">-- away</span>
+          </div>
+          <div class="pinned-actions">
+            <div id="quickLineSwitchers" class="quick-switchers"></div>
+            <button id="btnOpenCardFromStrip" class="tiny-btn">2026 Card</button>
+          </div>
         </div>
         <div id="pinnedSlots" class="pinned-slots"></div>
-        <div class="pinned-actions">
-          <button id="btnToggleSuggestions" class="tiny-btn">Top Hands ▾</button>
-          <button id="btnOpenCardFromStrip" class="tiny-btn">Change</button>
-        </div>
       </section>
 
-      <!-- Collapsible Top-3 Suggested Hands Drawer -->
-      <section id="suggestionsTray" class="suggestions-tray hidden"></section>
-
-      <!-- Player Rack & Controls -->
+      <!-- Player Rack & Controls (2-Row Drag-and-Drop Grid) -->
       <footer class="player-dock">
         <div class="player-dock-top">
           <div class="me-identity">
             <span id="myWindBadge" class="wind-badge">East</span>
             <strong id="myNameLabel">You</strong>
             <span class="score-pill"><span id="myScoreLabel">0</span> pts</span>
+            <span class="drag-hint">Drag tiles to reorder</span>
           </div>
           <div class="rack-tools">
             <button id="btnSortSuit" class="tiny-btn">Sort Suit</button>

@@ -530,16 +530,18 @@ html, body {
    LIVE PARLOR TABLE SCREEN
    ============================================================================ */
 #gameScreen {
-  height: 100vh;
-  height: 100dvh;
-  overflow: hidden;
+  min-height: 100vh;
+  min-height: 100dvh;
+  height: auto;
+  overflow-y: auto;
 }
 
 .table-felt {
   display: flex;
   flex-direction: column;
   width: 100%;
-  height: 100%;
+  min-height: 100vh;
+  min-height: 100dvh;
   background: radial-gradient(ellipse at 50% 42%, #245c4b 0%, #173f33 65%, #0e2921 100%);
   color: #f8f5ec;
 }
@@ -855,105 +857,153 @@ html, body {
 }
 .emote-btn:hover { background: rgba(255, 255, 255, 0.24); }
 
-/* ─── Pinned Hand Blueprint Strip (Mahj Parlour Signature Feature) ─── */
-.pinned-strip {
+/* ─── Always-Visible Pinned Hand Blueprint Card ─── */
+.pinned-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 12px 9px;
+  background: rgba(10, 29, 22, 0.92);
+  border-top: 2px solid rgba(240, 213, 140, 0.45);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+  flex-shrink: 0;
+}
+
+.pinned-top-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  padding: 7px 12px;
-  background: rgba(11, 31, 24, 0.82);
-  border-top: 1px solid rgba(240, 213, 140, 0.28);
-  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
-  flex-shrink: 0;
-  overflow-x: auto;
+  gap: 8px;
+  flex-wrap: wrap;
 }
+
 .pinned-meta {
   display: flex;
   align-items: center;
   gap: 7px;
-  flex-shrink: 0;
+  flex-wrap: wrap;
 }
 .pinned-badge {
   background: var(--gold);
   color: #1f1604;
-  font-size: 0.65rem;
+  font-size: 0.66rem;
   font-weight: 800;
   text-transform: uppercase;
-  padding: 2px 7px;
+  padding: 2px 8px;
   border-radius: 999px;
+  letter-spacing: 0.04em;
 }
-.pinned-meta strong { font-size: 0.8rem; color: #fff; white-space: nowrap; }
+.pinned-badge.is-pinned {
+  background: #ffda6b;
+  box-shadow: 0 0 10px rgba(255, 218, 107, 0.45);
+}
+.pinned-meta strong { font-size: 0.84rem; color: #fff; white-space: nowrap; }
+
+.pinned-pattern-inline {
+  display: inline-flex;
+  gap: 5px;
+  background: #fdfaf3;
+  padding: 2px 8px;
+  border-radius: 7px;
+  font-family: 'Courier New', monospace;
+  font-size: 0.84rem;
+  font-weight: 900;
+  letter-spacing: 0.03em;
+}
+
 .away-pill {
   font-size: 0.72rem;
   font-weight: 800;
-  padding: 2px 8px;
+  padding: 2px 9px;
   border-radius: 999px;
-  background: rgba(74, 222, 128, 0.2);
+  background: rgba(74, 222, 128, 0.22);
   color: #86efac;
   white-space: nowrap;
+}
+
+.pinned-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.quick-switchers {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.quick-line-btn {
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: rgba(255, 255, 255, 0.08);
+  color: #f4f1e6;
+  padding: 3px 8px;
+  border-radius: 999px;
+  font-size: 0.7rem;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.quick-line-btn:hover { background: rgba(255, 255, 255, 0.2); }
+.quick-line-btn.active {
+  background: var(--gold);
+  color: #1c1303;
+  border-color: var(--gold-light);
 }
 
 .pinned-slots {
   display: flex;
   align-items: center;
-  gap: 5px;
-  flex-wrap: nowrap;
-  overflow-x: auto;
+  gap: 6px;
+  flex-wrap: wrap;
 }
 .bp-group {
   display: inline-flex;
-  gap: 2px;
-  padding: 2px 4px;
-  background: rgba(255, 255, 255, 0.06);
-  border-radius: 6px;
+  gap: 3px;
+  padding: 3px 5px;
+  background: rgba(255, 255, 255, 0.07);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 8px;
 }
 .bp-chip {
-  font-size: 0.68rem;
+  font-size: 0.7rem;
   font-weight: 800;
-  padding: 2px 5px;
-  border-radius: 4px;
+  padding: 2px 6px;
+  border-radius: 5px;
   white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
 }
-.bp-chip.have { background: #1e7c53; color: #fff; }
-.bp-chip.joker { background: #c99738; color: #1b1203; }
+.bp-chip.have {
+  color: #fff;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.25);
+}
+.bp-chip.have.suit-D { background: #1a56a8; }
+.bp-chip.have.suit-B { background: #177a47; }
+.bp-chip.have.suit-C { background: #c2262d; }
+.bp-chip.have.suit-FL { background: #be3b6a; }
+.bp-chip.have.suit-W { background: #334861; }
+.bp-chip.have.suit-DR { background: #266094; }
+
+.bp-chip.joker { background: #d99f2c; color: #1b1203; }
 .bp-chip.need {
-  background: transparent;
-  color: rgba(255, 255, 255, 0.78);
-  border: 1px dashed rgba(255, 255, 255, 0.35);
+  background: rgba(255, 255, 255, 0.06);
+  color: rgba(255, 255, 255, 0.9);
+  border: 1.5px dashed rgba(255, 255, 255, 0.42);
 }
+.bp-chip.need.suit-D { border-color: #60a5fa; color: #bfdbfe; }
+.bp-chip.need.suit-B { border-color: #4ade80; color: #bbf7d0; }
+.bp-chip.need.suit-C { border-color: #f87171; color: #fecaca; }
+.bp-chip.need.suit-FL { border-color: #f472b6; color: #fbcfe8; }
+.bp-chip.need.suit-W { border-color: #cbd5e1; color: #e2e8f0; }
 
-.pinned-actions { display: flex; gap: 5px; flex-shrink: 0; }
-
-/* Suggestions Mini-Tray */
-.suggestions-tray {
-  background: rgba(15, 38, 30, 0.96);
-  border-bottom: 1px solid rgba(240, 213, 140, 0.28);
-  padding: 8px 12px;
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 8px;
-  flex-shrink: 0;
-}
-.sug-card {
-  background: rgba(255, 255, 255, 0.07);
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  border-radius: 10px;
-  padding: 8px 10px;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  cursor: pointer;
-}
-.sug-card:hover { border-color: var(--gold-light); background: rgba(255, 255, 255, 0.12); }
-.sug-card-top { display: flex; justify-content: space-between; align-items: center; font-size: 0.72rem; }
-.sug-card-line { font-family: monospace; font-size: 0.84rem; font-weight: 800; letter-spacing: 0.04em; }
-
-/* ─── Player Wooden Parlor Rack Dock ─── */
+/* ─── Player Wooden Parlor Rack Dock (2-Row Drag-and-Drop Grid) ─── */
 .player-dock {
   background: var(--rack-wood);
   border-top: 3px solid #8a623f;
-  padding: 8px 12px 12px;
+  padding: 8px 12px 14px;
   box-shadow: 0 -10px 28px rgba(0, 0, 0, 0.42);
   flex-shrink: 0;
 }
@@ -966,71 +1016,120 @@ html, body {
   margin-bottom: 8px;
   flex-wrap: wrap;
 }
-.me-identity { display: flex; align-items: center; gap: 8px; }
+.me-identity { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .score-pill {
   font-size: 0.78rem;
   color: var(--gold-light);
   font-weight: 700;
 }
+.drag-hint {
+  font-size: 0.7rem;
+  color: rgba(255, 245, 224, 0.68);
+  font-style: italic;
+}
 .rack-tools { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 
 .rack-tray {
   display: flex;
-  align-items: flex-end;
-  gap: 10px;
-  overflow-x: auto;
-  padding: 8px 4px 4px;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 2px;
 }
 
 .my-exposed {
   display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
   gap: 6px;
-  padding-right: 10px;
-  border-right: 2px solid rgba(240, 213, 140, 0.3);
-  flex-shrink: 0;
+  padding-bottom: 6px;
+  border-bottom: 1.5px solid rgba(240, 213, 140, 0.28);
+  width: 100%;
+  max-width: 560px;
 }
 
 .my-hand-rack {
-  display: flex;
-  align-items: flex-end;
-  gap: 4px;
-  margin: 0 auto;
-  min-height: 82px;
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 70px));
+  justify-content: center;
+  gap: 7px 6px;
+  width: 100%;
+  max-width: 530px;
+  touch-action: none;
 }
 
 /* ─── Mahjong Tile Cards ─── */
 .tile-card {
   position: relative;
-  width: 54px;
-  height: 73px;
+  width: 100%;
+  aspect-ratio: 64 / 86;
+  max-width: 70px;
   flex-shrink: 0;
   border-radius: 9px;
   box-shadow: var(--shadow-tile);
-  cursor: pointer;
-  transition: transform 0.14s ease, box-shadow 0.14s ease;
+  cursor: grab;
+  transition: transform 0.13s ease, box-shadow 0.13s ease, opacity 0.13s ease;
   user-select: none;
+  -webkit-user-select: none;
 }
+.tile-card:active { cursor: grabbing; }
 .tile-card:hover {
-  transform: translateY(-6px);
+  transform: translateY(-4px);
 }
 .tile-card.selected {
-  transform: translateY(-14px);
-  box-shadow: 0 0 0 2.5px #ffda6b, 0 12px 20px rgba(0, 0, 0, 0.45);
+  transform: translateY(-9px);
+  box-shadow: 0 0 0 2.5px #ffda6b, 0 10px 18px rgba(0, 0, 0, 0.45);
+  z-index: 2;
 }
 .tile-card.newly-drawn {
-  margin-left: 10px;
-  box-shadow: 0 0 0 2px #7ce8b6, var(--shadow-tile);
+  box-shadow: 0 0 0 2.5px #4ade80, var(--shadow-tile);
+}
+.tile-card.newly-drawn::after {
+  content: 'NEW';
+  position: absolute;
+  top: -7px;
+  right: -4px;
+  background: #16a34a;
+  color: #fff;
+  font-size: 0.56rem;
+  font-weight: 900;
+  padding: 1px 4px;
+  border-radius: 4px;
+  letter-spacing: 0.04em;
+  box-shadow: 0 2px 4px rgba(0,0,0,0.4);
+  pointer-events: none;
 }
 .tile-card.received-highlight {
-  box-shadow: 0 0 0 2px #93c5fd, var(--shadow-tile);
+  box-shadow: 0 0 0 2.5px #93c5fd, var(--shadow-tile);
 }
 .tile-card.disabled-tile {
-  opacity: 0.55;
+  opacity: 0.52;
   cursor: not-allowed;
 }
+.tile-card.dragging-source {
+  opacity: 0.25;
+  transform: scale(0.92);
+}
+.tile-card.drop-target {
+  box-shadow: 0 0 0 3px #ffda6b, 0 0 18px rgba(255, 218, 107, 0.75);
+  transform: scale(1.06);
+  z-index: 3;
+}
+.drag-ghost {
+  position: fixed;
+  z-index: 999;
+  pointer-events: none;
+  width: 68px;
+  height: 91px;
+  border-radius: 10px;
+  box-shadow: 0 18px 34px rgba(0, 0, 0, 0.55), 0 0 0 2.5px #ffda6b;
+  transform: translate(-50%, -55%) scale(1.08) rotate(-2deg);
+}
+
 .tile-card.sm {
-  width: 36px;
-  height: 48px;
+  width: 40px;
+  height: 54px;
+  max-width: 40px;
   border-radius: 6px;
   box-shadow: 0 2px 0 rgba(0, 0, 0, 0.32);
   cursor: default;
@@ -1041,8 +1140,9 @@ html, body {
   transform: scale(1.06);
 }
 .tile-card.xs {
-  width: 28px;
-  height: 38px;
+  width: 32px;
+  height: 43px;
+  max-width: 32px;
   border-radius: 5px;
   box-shadow: 0 2px 0 rgba(0, 0, 0, 0.28);
   cursor: default;
@@ -1315,9 +1415,13 @@ html, body {
     padding: 5px 8px;
   }
   .opp-backs { display: none; }
-  .tile-card { width: 42px; height: 57px; }
-  .tile-card.sm { width: 31px; height: 42px; }
-  .my-hand-rack { min-height: 64px; gap: 3px; }
-  .pinned-strip { padding: 5px 8px; }
+  .discard-pool { max-height: 120px; }
+  .my-hand-rack {
+    grid-template-columns: repeat(7, minmax(0, 1fr));
+    gap: 5px 4px;
+  }
+  .tile-card.sm { width: 34px; height: 46px; max-width: 34px; }
+  .pinned-card { padding: 6px 8px 8px; }
+  .bp-chip { font-size: 0.64rem; padding: 2px 4px; }
   .lobby-seats { grid-template-columns: 1fr; }
 }

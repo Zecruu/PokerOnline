@@ -26,7 +26,9 @@
 
             // UI state
             this.themeId = localStorage.getItem('mahj_theme') || 'porcelain';
-            this.sortMode = 'suit';
+            this.sortMode = 'suit'; // 'suit' | 'rank' | 'custom'
+            this.customOrder = [];  // array of tile uids when manually arranged via drag-and-drop
+            this.dragState = null;  // active pointer drag-and-drop state
             this.selectedUids = []; // 1 tile in play_discard, up to 3 in charleston/courtesy
             this.blindCount = 0;
             this.pinnedPatternId = null; // null = auto-track #1 closest suggested hand
@@ -198,18 +200,17 @@
             // Rack controls
             document.getElementById('btnSortSuit').addEventListener('click', () => {
                 this.sortMode = 'suit';
+                this.customOrder = [];
                 this.renderGame();
             });
             document.getElementById('btnSortRank').addEventListener('click', () => {
                 this.sortMode = 'rank';
+                this.customOrder = [];
                 this.renderGame();
             });
             document.getElementById('btnDiscardSelected').addEventListener('click', () => this.discardSelectedTile());
             document.getElementById('btnDeclareMahjong').addEventListener('click', () => this.declareMahjong());
             document.getElementById('btnJokerSwap').addEventListener('click', () => this.performFirstJokerSwap());
-            document.getElementById('btnToggleSuggestions').addEventListener('click', () => {
-                document.getElementById('suggestionsTray').classList.toggle('hidden');
-            });
             document.getElementById('btnNextRound').addEventListener('click', () => this.requestNextRound());
 
             // Emotes
@@ -420,6 +421,8 @@
             this.mode = 'solo';
             this.roomCode = null;
             this.pinnedPatternId = null;
+            this.customOrder = [];
+            this.sortMode = 'suit';
             this.roundOverShownForRound = 0;
             clearTimeout(this.soloTimer);
 
@@ -481,6 +484,8 @@
             this.selectedUids = [];
             this.blindCount = 0;
             this.pinnedPatternId = null;
+            this.customOrder = [];
+            this.sortMode = 'suit';
             if (this.socket) {
                 this.socket.emit('mahj:leaveRoom');
             }
@@ -642,6 +647,8 @@
         requestNextRound() {
             this.closeModal('roundOverModal');
             this.pinnedPatternId = null;
+            this.customOrder = [];
+            this.sortMode = 'suit';
             if (this.mode === 'solo') {
                 const prev = this.soloGame;
                 this.soloGame = new E.MahjGame({
@@ -943,6 +950,29 @@
             pool.scrollTop = pool.scrollHeight;
         }
 
+        blueprintChipLabel(code) {
+            if (code === 'FL') return 'FLWR';
+            if (code === 'JK') return 'JOKER';
+            if (code === 'DR') return 'RED DRG';
+            if (code === 'DG') return 'GRN DRG';
+            if (code === 'DW') return 'SOAP 0';
+            if (code === 'WN') return 'NORTH';
+            if (code === 'WE') return 'EAST';
+            if (code === 'WW') return 'WEST';
+            if (code === 'WS') return 'SOUTH';
+            const suitNames = { D: 'DOT', B: 'BAM', C: 'CRK' };
+            return `${code[0]} ${suitNames[code[1]] || code[1]}`;
+        }
+
+        blueprintSuitClass(code) {
+            if (code === 'FL') return 'suit-FL';
+            if (code === 'DR') return 'suit-C';
+            if (code === 'DG') return 'suit-B';
+            if (code === 'DW') return 'suit-D';
+            if (code.startsWith('W')) return 'suit-W';
+            return 'suit-' + code[1];
+        }
+
         renderSuggestionsAndBlueprint(me) {
             const topHands = E.evaluateBestHands(me.hand || [], me.exposed || [], 5);
             let activeHand = this.pinnedPatternId
@@ -952,54 +982,92 @@
 
             const badge = document.getElementById('pinnedBadge');
             const title = document.getElementById('pinnedTitle');
+            const patInline = document.getElementById('pinnedPatternText');
             const away = document.getElementById('pinnedAway');
             const slotsEl = document.getElementById('pinnedSlots');
+            const switchersEl = document.getElementById('quickLineSwitchers');
 
             if (!activeHand) {
+                badge.textContent = 'Hand';
+                badge.classList.remove('is-pinned');
                 title.textContent = 'No compatible line';
+                patInline.innerHTML = '';
                 away.textContent = '--';
                 slotsEl.innerHTML = '';
             } else {
-                badge.textContent = this.pinnedPatternId ? 'Pinned' : 'Best Match';
-                title.textContent = `${activeHand.section} (${activeHand.points} pts)`;
-                away.textContent = activeHand.missing === 0 ? 'MAHJONG!' : `${activeHand.missing} away`;
+                const isExplicitPin = !!this.pinnedPatternId;
+                badge.textContent = isExplicitPin ? 'PINNED LINE' : 'BEST MATCH';
+                badge.classList.toggle('is-pinned', isExplicitPin);
+                title.textContent = `${activeHand.section} (${activeHand.points} pts${activeHand.concealed ? ' • Concealed' : ''})`;
+                patInline.innerHTML = activeHand.display
+                    .map(seg => `<span class="seg-${seg.color}">${seg.text}</span>`)
+                    .join('');
+                away.textContent = activeHand.missing === 0 ? '★ MAHJONG!' : `${activeHand.missing} away`;
+
                 slotsEl.innerHTML = activeHand.slots.map(s => {
+                    const label = this.blueprintChipLabel(s.code);
+                    const suitCls = this.blueprintSuitClass(s.code);
                     let chips = '';
                     for (let i = 0; i < s.naturalHave; i++) {
-                        chips += `<span class="bp-chip have">${E.shortTileLabel(s.code)}</span>`;
+                        chips += `<span class="bp-chip have ${suitCls}">${label} ✓</span>`;
                     }
                     for (let i = 0; i < s.jokersUsed; i++) {
-                        chips += `<span class="bp-chip joker">★</span>`;
+                        chips += `<span class="bp-chip joker">★ JKR</span>`;
                     }
                     for (let i = 0; i < s.missing; i++) {
-                        chips += `<span class="bp-chip need">${E.shortTileLabel(s.code)}</span>`;
+                        chips += `<span class="bp-chip need ${suitCls}">${label}</span>`;
                     }
                     return `<span class="bp-group">${chips}</span>`;
                 }).join('');
             }
 
-            // Populate Top-3 collapsible suggestions tray
-            const tray = document.getElementById('suggestionsTray');
-            tray.innerHTML = topHands.slice(0, 3).map(h => {
-                const segs = h.display.map(seg => `<span class="seg-${seg.color}">${seg.text}</span>`).join(' ');
-                return `
-                    <div class="sug-card" data-pin="${h.patternId}">
-                        <div class="sug-card-top">
-                            <span>${h.section} • ${h.points}pts</span>
-                            <span class="away-pill">${h.missing === 0 ? 'READY!' : `${h.missing} away`}</span>
-                        </div>
-                        <div class="sug-card-line" style="background:#fdfaf3;padding:3px 6px;border-radius:6px">${segs}</div>
-                    </div>
-                `;
+            // Always-visible Top-3 quick-pin pills right in the blueprint bar
+            switchersEl.innerHTML = topHands.slice(0, 3).map((h, idx) => {
+                const isAct = activeHand && activeHand.patternId === h.patternId;
+                return `<button class="quick-line-btn ${isAct ? 'active' : ''}" data-quick-pin="${h.patternId}" title="Pin ${h.section} (${h.missing} away)">#${idx + 1} ${h.section} (${h.missing})</button>`;
             }).join('');
-            tray.querySelectorAll('.sug-card').forEach(card => {
-                card.addEventListener('click', () => {
-                    this.pinnedPatternId = card.dataset.pin;
-                    tray.classList.add('hidden');
+
+            switchersEl.querySelectorAll('[data-quick-pin]').forEach(btn => {
+                btn.onclick = () => {
+                    this.pinnedPatternId = btn.dataset.quickPin;
                     this.renderSuggestionsAndBlueprint(me);
-                    this.showToast('Pinned hand blueprint above your rack!');
-                });
+                    this.showToast('Pinned line updated!');
+                };
             });
+        }
+
+        getOrderedHand(rawHand, lastDrawnUid) {
+            const hand = rawHand || [];
+            if (this.sortMode === 'custom' && this.customOrder.length > 0) {
+                const byUid = new Map(hand.map(t => [t.uid, t]));
+                const ordered = [];
+                const nextCustom = [];
+                for (const uid of this.customOrder) {
+                    if (byUid.has(uid)) {
+                        ordered.push(byUid.get(uid));
+                        nextCustom.push(uid);
+                        byUid.delete(uid);
+                    }
+                }
+                // Append any newly arrived tiles (drawn or received in Charleston) at the end
+                const leftovers = E.sortTiles(Array.from(byUid.values()), 'suit');
+                for (const t of leftovers) {
+                    ordered.push(t);
+                    nextCustom.push(t.uid);
+                }
+                this.customOrder = nextCustom;
+                return ordered;
+            }
+
+            const sorted = E.sortTiles(hand, this.sortMode === 'rank' ? 'rank' : 'suit');
+            if (lastDrawnUid) {
+                const drawnIdx = sorted.findIndex(t => t.uid === lastDrawnUid);
+                if (drawnIdx !== -1) {
+                    const [drawn] = sorted.splice(drawnIdx, 1);
+                    sorted.push(drawn);
+                }
+            }
+            return sorted;
         }
 
         renderMyRack(st, me) {
@@ -1033,20 +1101,13 @@
                 expArea.innerHTML = '';
             }
 
-            // My Concealed Hand (keep newly drawn tile on far right for instant tactile clarity)
-            const sorted = E.sortTiles(me.hand || [], this.sortMode);
-            let displayHand = sorted;
-            if (st.lastDrawnUid) {
-                const drawnIdx = displayHand.findIndex(t => t.uid === st.lastDrawnUid);
-                if (drawnIdx !== -1) {
-                    const [drawn] = displayHand.splice(drawnIdx, 1);
-                    displayHand.push(drawn);
-                }
-            }
+            // My Concealed Hand (2-row 7-column grid with Drag-and-Drop Reordering!)
+            const displayHand = this.getOrderedHand(me.hand, st.lastDrawnUid);
+            const currentDisplayUids = displayHand.map(t => t.uid);
 
             const receivedSet = new Set((st.charleston && st.charleston.lastReceivedUids) || []);
             const rackEl = document.getElementById('myHandRack');
-            rackEl.innerHTML = displayHand.map(tile => {
+            rackEl.innerHTML = displayHand.map((tile, idx) => {
                 const isSelected = this.selectedUids.includes(tile.uid);
                 const isNew = tile.uid === st.lastDrawnUid;
                 const isRec = receivedSet.has(tile.uid);
@@ -1058,11 +1119,88 @@
                     isRec ? 'received-highlight' : '',
                     isDisabled ? 'disabled-tile' : ''
                 ].filter(Boolean).join(' ');
-                return `<div class="${classes}" data-uid="${tile.uid}" data-code="${tile.code}" title="${this.esc(E.tileLabel(tile.code))}">${T.renderTileSVG(tile, this.themeId)}</div>`;
+                return `<div class="${classes}" data-uid="${tile.uid}" data-code="${tile.code}" data-idx="${idx}" title="${this.esc(E.tileLabel(tile.code))} (drag to reorder)">${T.renderTileSVG(tile, this.themeId)}</div>`;
             }).join('');
 
             rackEl.querySelectorAll('.tile-card').forEach(cardEl => {
-                cardEl.addEventListener('click', () => this.onRackTileClick(cardEl.dataset.uid, cardEl.dataset.code));
+                this.bindTilePointerDrag(cardEl, currentDisplayUids);
+            });
+        }
+
+        bindTilePointerDrag(cardEl, currentDisplayUids) {
+            cardEl.addEventListener('pointerdown', (e) => {
+                if (e.button !== undefined && e.button !== 0) return;
+                const uid = cardEl.dataset.uid;
+                const code = cardEl.dataset.code;
+                const startX = e.clientX;
+                const startY = e.clientY;
+                let dragging = false;
+                let ghost = null;
+                let hoveredUid = null;
+
+                const onMove = (ev) => {
+                    const dx = ev.clientX - startX;
+                    const dy = ev.clientY - startY;
+                    if (!dragging && Math.hypot(dx, dy) >= 8) {
+                        dragging = true;
+                        cardEl.classList.add('dragging-source');
+                        ghost = document.createElement('div');
+                        ghost.className = 'drag-ghost';
+                        ghost.innerHTML = cardEl.innerHTML;
+                        document.body.appendChild(ghost);
+                    }
+                    if (!dragging) return;
+                    ghost.style.left = ev.clientX + 'px';
+                    ghost.style.top = ev.clientY + 'px';
+
+                    // Find tile under pointer across both rows
+                    const under = document.elementFromPoint(ev.clientX, ev.clientY);
+                    const targetTile = under ? under.closest('#myHandRack .tile-card') : null;
+                    document.querySelectorAll('#myHandRack .tile-card.drop-target').forEach(el => el.classList.remove('drop-target'));
+                    if (targetTile && targetTile.dataset.uid !== uid) {
+                        targetTile.classList.add('drop-target');
+                        hoveredUid = targetTile.dataset.uid;
+                    } else {
+                        hoveredUid = null;
+                    }
+                };
+
+                const cleanup = () => {
+                    window.removeEventListener('pointermove', onMove);
+                    window.removeEventListener('pointerup', onUp);
+                    window.removeEventListener('pointercancel', onCancel);
+                    cardEl.classList.remove('dragging-source');
+                    document.querySelectorAll('#myHandRack .tile-card.drop-target').forEach(el => el.classList.remove('drop-target'));
+                    if (ghost && ghost.parentNode) ghost.parentNode.removeChild(ghost);
+                };
+
+                const onCancel = () => cleanup();
+
+                const onUp = () => {
+                    cleanup();
+                    if (!dragging) {
+                        // Treat as clean tap
+                        this.onRackTileClick(uid, code);
+                        return;
+                    }
+                    if (hoveredUid && hoveredUid !== uid) {
+                        const order = currentDisplayUids.slice();
+                        const fromIdx = order.indexOf(uid);
+                        const toIdx = order.indexOf(hoveredUid);
+                        if (fromIdx !== -1 && toIdx !== -1) {
+                            order.splice(fromIdx, 1);
+                            order.splice(toIdx, 0, uid);
+                            this.customOrder = order;
+                            this.sortMode = 'custom';
+                            T.audio.playTileClick(1080);
+                            this.renderGame();
+                        }
+                    }
+                };
+
+                window.addEventListener('pointermove', onMove);
+                window.addEventListener('pointerup', onUp);
+                window.addEventListener('pointercancel', onCancel);
             });
         }
 

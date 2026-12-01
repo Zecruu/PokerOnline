@@ -1,5 +1,7 @@
 /**
  * Mahj Parlor — Hand-Crafted Designer SVG Tile Renderer & Tactile Audio
+ * High-legibility edition: color-coded top accent stripe, clear corner index,
+ * authentic iconography, and bold high-contrast English suit/honor badges.
  */
 (function (root) {
     'use strict';
@@ -10,20 +12,20 @@
             name: 'Classic Porcelain',
             face: '#fdfbf5',
             faceShadow: '#e7e0cf',
-            border: '#d2c6ad',
+            border: '#cbbda2',
             back: '#1e5a49',
             backAccent: '#d6b46c',
-            dot: '#1d4d8b',
-            dotAlt: '#b83232',
-            bam: '#1c7849',
-            bamAlt: '#1d4d8b',
-            crak: '#b8292f',
+            dot: '#1a56a8',
+            dotAlt: '#c43235',
+            bam: '#177a47',
+            bamAlt: '#1a56a8',
+            crak: '#c2262d',
             crakSub: '#1f2937',
-            wind: '#1e2b3c',
-            soap: '#1d4d8b',
-            flower: '#c25270',
-            jokerBg: '#fef6e0',
-            jokerAccent: '#b8831f',
+            wind: '#243447',
+            soap: '#1a56a8',
+            flower: '#be3b6a',
+            jokerBg: '#fff8e1',
+            jokerAccent: '#b87d14',
             tableBg: 'radial-gradient(ellipse at 50% 42%, #245c4b 0%, #173f33 65%, #0e2921 100%)'
         },
         blossom: {
@@ -31,20 +33,20 @@
             name: 'Parlor Blossom',
             face: '#fffaf7',
             faceShadow: '#eedbd5',
-            border: '#dab7ad',
+            border: '#d6b0a5',
             back: '#8d4358',
             backAccent: '#f0cfa0',
-            dot: '#5c4b8a',
-            dotAlt: '#c95070',
-            bam: '#2f7d64',
-            bamAlt: '#c95070',
-            crak: '#b8395b',
+            dot: '#514191',
+            dotAlt: '#c9436a',
+            bam: '#1f7c5e',
+            bamAlt: '#514191',
+            crak: '#b82e54',
             crakSub: '#4a2c38',
             wind: '#4a2c38',
-            soap: '#7a588c',
-            flower: '#d45879',
-            jokerBg: '#fff1f4',
-            jokerAccent: '#c48332',
+            soap: '#514191',
+            flower: '#cf3c6e',
+            jokerBg: '#fff2f5',
+            jokerAccent: '#bd7a1c',
             tableBg: 'radial-gradient(ellipse at 50% 42%, #5c3344 0%, #3d212d 68%, #26131c 100%)'
         },
         azure: {
@@ -52,20 +54,20 @@
             name: 'Azure Coast',
             face: '#f9fcff',
             faceShadow: '#d8e5f0',
-            border: '#b5cce0',
+            border: '#acc6de',
             back: '#194a7a',
             backAccent: '#f2c179',
-            dot: '#155e9c',
-            dotAlt: '#d95b43',
-            bam: '#14827a',
-            bamAlt: '#155e9c',
-            crak: '#d14b3a',
+            dot: '#115ea8',
+            dotAlt: '#d64e36',
+            bam: '#0f7e73',
+            bamAlt: '#115ea8',
+            crak: '#cf4230',
             crakSub: '#143352',
             wind: '#143352',
-            soap: '#1b6ca8',
-            flower: '#e06c53',
+            soap: '#115ea8',
+            flower: '#d4513d',
             jokerBg: '#f0f8ff',
-            jokerAccent: '#cf8b23',
+            jokerAccent: '#c48018',
             tableBg: 'radial-gradient(ellipse at 50% 42%, #1e4b6e 0%, #13334c 68%, #0a1e2e 100%)'
         },
         jade: {
@@ -76,110 +78,120 @@
             border: '#bfa772',
             back: '#152e2b',
             backAccent: '#e2bd6b',
-            dot: '#1d5e7a',
-            dotAlt: '#a82c2c',
-            bam: '#196e4c',
+            dot: '#185c80',
+            dotAlt: '#b02828',
+            bam: '#146e48',
             bamAlt: '#b58428',
-            crak: '#a82828',
+            crak: '#b02626',
             crakSub: '#222629',
-            wind: '#182423',
-            soap: '#255c6e',
-            flower: '#c2524c',
+            wind: '#1b2b29',
+            soap: '#185c80',
+            flower: '#c23f4d',
             jokerBg: '#fcf3d9',
-            jokerAccent: '#a87216',
+            jokerAccent: '#a87012',
             tableBg: 'radial-gradient(ellipse at 50% 42%, #1d3633 0%, #112220 68%, #091312 100%)'
         }
     };
 
     const CHINESE_NUMS = ['', '一', '二', '三', '四', '五', '六', '七', '八', '九'];
-    const WIND_CHARS = { WN: '北', WE: '東', WW: '西', WS: '南' };
+    const WIND_INFO = {
+        WN: { ch: '北', full: 'NORTH', letter: 'N' },
+        WE: { ch: '東', full: 'EAST', letter: 'E' },
+        WW: { ch: '西', full: 'WEST', letter: 'W' },
+        WS: { ch: '南', full: 'SOUTH', letter: 'S' }
+    };
 
-    // Classic Dot layout coordinates inside inner box [12..52] x [22..72]
+    // Dot coordinates inside clean middle band y=[24..64] so top index and bottom badge never collide
     const DOT_LAYOUTS = {
-        1: [[32, 49, 13.5, true]],
-        2: [[32, 35, 7.2, false], [32, 62, 7.2, true]],
-        3: [[20, 31, 6.2, false], [32, 48, 6.2, true], [44, 65, 6.2, false]],
-        4: [[22, 35, 6.8, false], [42, 35, 6.8, true], [22, 61, 6.8, true], [42, 61, 6.8, false]],
-        5: [[21, 33, 6, false], [43, 33, 6, false], [32, 48, 6.4, true], [21, 63, 6, false], [43, 63, 6, false]],
-        6: [[22, 30, 5.8, false], [42, 30, 5.8, false], [22, 48, 5.8, true], [42, 48, 5.8, true], [22, 64, 5.8, true], [42, 64, 5.8, true]],
-        7: [[19, 28, 5.2, false], [32, 32, 5.2, false], [45, 36, 5.2, false], [22, 50, 5.4, true], [42, 50, 5.4, true], [22, 64, 5.4, true], [42, 64, 5.4, true]],
-        8: [[22, 28, 5, false], [42, 28, 5, false], [22, 41, 5, false], [42, 41, 5, false], [22, 54, 5, true], [42, 54, 5, true], [22, 67, 5, true], [42, 67, 5, true]],
+        1: [[32, 45, 12, true]],
+        2: [[32, 34, 6.2, false], [32, 56, 6.2, true]],
+        3: [[20, 32, 5.4, false], [32, 45, 5.4, true], [44, 58, 5.4, false]],
+        4: [[22, 34, 5.8, false], [42, 34, 5.8, true], [22, 56, 5.8, true], [42, 56, 5.8, false]],
+        5: [[20, 33, 5.2, false], [44, 33, 5.2, false], [32, 45, 5.6, true], [20, 57, 5.2, false], [44, 57, 5.2, false]],
+        6: [[22, 31, 5, false], [42, 31, 5, false], [22, 45, 5, true], [42, 45, 5, true], [22, 58, 5, true], [42, 58, 5, true]],
+        7: [[19, 29, 4.5, false], [32, 33, 4.5, false], [45, 37, 4.5, false], [22, 48, 4.7, true], [42, 48, 4.7, true], [22, 59, 4.7, true], [42, 59, 4.7, true]],
+        8: [[22, 29, 4.3, false], [42, 29, 4.3, false], [22, 40, 4.3, false], [42, 40, 4.3, false], [22, 50, 4.3, true], [42, 50, 4.3, true], [22, 60, 4.3, true], [42, 60, 4.3, true]],
         9: [
-            [18, 30, 5.1, false], [32, 30, 5.1, false], [46, 30, 5.1, false],
-            [18, 48, 5.1, true], [32, 48, 5.1, true], [46, 48, 5.1, true],
-            [18, 66, 5.1, false], [32, 66, 5.1, false], [46, 66, 5.1, false]
+            [18, 31, 4.5, false], [32, 31, 4.5, false], [46, 31, 4.5, false],
+            [18, 45, 4.5, true], [32, 45, 4.5, true], [46, 45, 4.5, true],
+            [18, 59, 4.5, false], [32, 59, 4.5, false], [46, 59, 4.5, false]
         ]
     };
 
     function drawDot(x, y, r, color, altColor, isOrnate) {
-        if (isOrnate && r > 10) {
+        if (isOrnate && r > 9) {
             return `
-                <circle cx="${x}" cy="${y}" r="${r}" fill="${color}" opacity="0.14"/>
-                <circle cx="${x}" cy="${y}" r="${r}" fill="none" stroke="${color}" stroke-width="2.3"/>
-                <circle cx="${x}" cy="${y}" r="${r * 0.65}" fill="none" stroke="${altColor}" stroke-width="1.6" stroke-dasharray="3.5 2.5"/>
+                <circle cx="${x}" cy="${y}" r="${r}" fill="${color}" opacity="0.16"/>
+                <circle cx="${x}" cy="${y}" r="${r}" fill="none" stroke="${color}" stroke-width="2.2"/>
+                <circle cx="${x}" cy="${y}" r="${r * 0.62}" fill="none" stroke="${altColor}" stroke-width="1.6" stroke-dasharray="3 2"/>
                 <circle cx="${x}" cy="${y}" r="${r * 0.34}" fill="${altColor}"/>
                 <circle cx="${x}" cy="${y}" r="${r * 0.14}" fill="#fff"/>
             `;
         }
         return `
             <circle cx="${x}" cy="${y}" r="${r}" fill="${color}"/>
-            <circle cx="${x}" cy="${y}" r="${r * 0.52}" fill="none" stroke="#fff" stroke-width="1.2" opacity="0.88"/>
+            <circle cx="${x}" cy="${y}" r="${r * 0.52}" fill="none" stroke="#fff" stroke-width="1.2" opacity="0.9"/>
             <circle cx="${x}" cy="${y}" r="${r * 0.18}" fill="#fff"/>
         `;
     }
 
     function drawBamStick(x, y, h, color) {
-        const w = 5.4;
+        const w = 5.2;
         return `
-            <rect x="${x - w / 2}" y="${y - h / 2}" width="${w}" height="${h}" rx="2.7" fill="${color}"/>
+            <rect x="${x - w / 2}" y="${y - h / 2}" width="${w}" height="${h}" rx="2.6" fill="${color}"/>
             <line x1="${x - w / 2 - 0.8}" y1="${y}" x2="${x + w / 2 + 0.8}" y2="${y}" stroke="#fff" stroke-width="1.5"/>
-            <line x1="${x}" y1="${y - h / 2 + 2.5}" x2="${x}" y2="${y + h / 2 - 2.5}" stroke="#fff" stroke-width="0.9" opacity="0.5"/>
         `;
     }
 
     function drawBams(n, theme) {
         if (n === 1) {
-            // Stylized parlor peacock/sparrow emblem for 1 Bam
             return `
-                <g transform="translate(32,50)">
-                    <circle cx="0" cy="0" r="16" fill="${theme.bam}" opacity="0.1"/>
-                    <path d="M-8,12 C-12,2 -9,-9 0,-13 C6,-15 11,-11 9,-5 C7,-1 2,1 4,7 C6,11 11,12 13,10 C8,15 -3,16 -8,12 Z" fill="${theme.bam}"/>
-                    <path d="M-2,-7 C3,-7 8,-2 7,4 C2,4 -3,1 -2,-7 Z" fill="${theme.dotAlt}" opacity="0.85"/>
+                <g transform="translate(32,45) scale(0.88)">
+                    <circle cx="0" cy="0" r="15" fill="${theme.bam}" opacity="0.12"/>
+                    <path d="M-8,11 C-12,1 -9,-9 0,-13 C6,-15 11,-11 9,-5 C7,-1 2,1 4,7 C6,11 11,12 13,10 C8,15 -3,16 -8,11 Z" fill="${theme.bam}"/>
+                    <path d="M-2,-7 C3,-7 8,-2 7,4 C2,4 -3,1 -2,-7 Z" fill="${theme.dotAlt}" opacity="0.88"/>
                     <circle cx="3" cy="-9" r="1.4" fill="#fff"/>
                     <path d="M9,-9 L14,-11 L10,-6 Z" fill="${theme.jokerAccent}"/>
                 </g>
             `;
         }
         const rows = {
-            2: [[32, 36, 18, theme.bam], [32, 60, 18, theme.bamAlt]],
-            3: [[32, 35, 16, theme.bamAlt], [22, 59, 17, theme.bam], [42, 59, 17, theme.bam]],
-            4: [[22, 36, 17, theme.bam], [42, 36, 17, theme.bamAlt], [22, 60, 17, theme.bamAlt], [42, 60, 17, theme.bam]],
-            5: [[19, 36, 16, theme.bam], [45, 36, 16, theme.bamAlt], [32, 48, 16, theme.dotAlt], [19, 61, 16, theme.bamAlt], [45, 61, 16, theme.bam]],
-            6: [[20, 36, 16, theme.bam], [32, 36, 16, theme.bam], [44, 36, 16, theme.bam], [20, 60, 16, theme.bamAlt], [32, 60, 16, theme.bamAlt], [44, 60, 16, theme.bamAlt]],
-            7: [[32, 29, 13, theme.dotAlt], [20, 47, 13, theme.bam], [32, 47, 13, theme.bamAlt], [44, 47, 13, theme.bam], [20, 64, 13, theme.bam], [32, 64, 13, theme.bamAlt], [44, 64, 13, theme.bam]],
-            8: [[19, 34, 15, theme.bam], [32, 38, 13, theme.bamAlt], [45, 34, 15, theme.bam], [25, 48, 12, theme.dotAlt], [39, 48, 12, theme.dotAlt], [19, 63, 15, theme.bam], [32, 59, 13, theme.bamAlt], [45, 63, 15, theme.bam]],
+            2: [[32, 35, 15, theme.bam], [32, 55, 15, theme.bamAlt]],
+            3: [[32, 34, 14, theme.bamAlt], [22, 54, 14, theme.bam], [42, 54, 14, theme.bam]],
+            4: [[22, 35, 14, theme.bam], [42, 35, 14, theme.bamAlt], [22, 55, 14, theme.bamAlt], [42, 55, 14, theme.bam]],
+            5: [[19, 34, 13, theme.bam], [45, 34, 13, theme.bamAlt], [32, 45, 13, theme.dotAlt], [19, 56, 13, theme.bamAlt], [45, 56, 13, theme.bam]],
+            6: [[20, 35, 14, theme.bam], [32, 35, 14, theme.bam], [44, 35, 14, theme.bam], [20, 55, 14, theme.bamAlt], [32, 55, 14, theme.bamAlt], [44, 55, 14, theme.bamAlt]],
+            7: [[32, 30, 11, theme.dotAlt], [20, 44, 11, theme.bam], [32, 44, 11, theme.bamAlt], [44, 44, 11, theme.bam], [20, 58, 11, theme.bam], [32, 58, 11, theme.bamAlt], [44, 58, 11, theme.bam]],
+            8: [[19, 33, 12, theme.bam], [32, 37, 11, theme.bamAlt], [45, 33, 12, theme.bam], [25, 45, 10, theme.dotAlt], [39, 45, 10, theme.dotAlt], [19, 57, 12, theme.bam], [32, 53, 11, theme.bamAlt], [45, 57, 12, theme.bam]],
             9: [
-                [19, 31, 13, theme.bam], [32, 31, 13, theme.dotAlt], [45, 31, 13, theme.bamAlt],
-                [19, 48, 13, theme.bam], [32, 48, 13, theme.dotAlt], [45, 48, 13, theme.bamAlt],
-                [19, 65, 13, theme.bam], [32, 65, 13, theme.dotAlt], [45, 65, 13, theme.bamAlt]
+                [19, 31, 11, theme.bam], [32, 31, 11, theme.dotAlt], [45, 31, 11, theme.bamAlt],
+                [19, 45, 11, theme.bam], [32, 45, 11, theme.dotAlt], [45, 45, 11, theme.bamAlt],
+                [19, 59, 11, theme.bam], [32, 59, 11, theme.dotAlt], [45, 59, 11, theme.bamAlt]
             ]
         }[n] || [];
         return rows.map(([x, y, h, c]) => drawBamStick(x, y, h, c)).join('');
     }
 
     function drawFlowerArt(variant, theme) {
-        const colors = [theme.flower, theme.bam, theme.dot, theme.jokerAccent];
+        const colors = [theme.flower, '#d65382', '#e07a5f', '#a84480'];
         const c = colors[(variant || 1) % colors.length];
         return `
-            <g transform="translate(32,50)">
-                <circle cx="0" cy="-9" r="6.5" fill="${c}" opacity="0.82"/>
-                <circle cx="9" cy="-2" r="6.5" fill="${c}" opacity="0.72"/>
-                <circle cx="6" cy="8" r="6.5" fill="${c}" opacity="0.82"/>
-                <circle cx="-6" cy="8" r="6.5" fill="${c}" opacity="0.72"/>
-                <circle cx="-9" cy="-2" r="6.5" fill="${c}" opacity="0.82"/>
-                <circle cx="0" cy="1" r="4.8" fill="${theme.jokerAccent}"/>
-                <circle cx="0" cy="1" r="2" fill="#fff"/>
+            <g transform="translate(32,45)">
+                <circle cx="0" cy="-9" r="6.8" fill="${c}" opacity="0.88"/>
+                <circle cx="9" cy="-2" r="6.8" fill="${c}" opacity="0.78"/>
+                <circle cx="6" cy="8" r="6.8" fill="${c}" opacity="0.88"/>
+                <circle cx="-6" cy="8" r="6.8" fill="${c}" opacity="0.78"/>
+                <circle cx="-9" cy="-2" r="6.8" fill="${c}" opacity="0.88"/>
+                <circle cx="0" cy="0.5" r="5" fill="${theme.jokerAccent}"/>
+                <circle cx="0" cy="0.5" r="2.2" fill="#fff"/>
             </g>
+        `;
+    }
+
+    function renderBottomBadge(label, bgColor, textColor) {
+        return `
+            <rect x="6" y="66" width="52" height="15" rx="4.5" fill="${bgColor}"/>
+            <text x="32" y="76.5" text-anchor="middle" font-family="system-ui,-apple-system,sans-serif" font-size="8.6" font-weight="900" letter-spacing="0.4" fill="${textColor || '#fff'}">${label}</text>
         `;
     }
 
@@ -189,86 +201,99 @@
         const variant = typeof tile === 'object' && tile ? (tile.variant || 1) : 1;
 
         let corner = '';
-        let cornerColor = theme.wind;
+        let topRight = '';
+        let accentColor = theme.wind;
         let body = '';
+        let badgeLabel = '';
         let faceBg = theme.face;
 
         if (code === 'JK') {
             faceBg = theme.jokerBg;
-            corner = 'J';
-            cornerColor = theme.jokerAccent;
+            corner = '★';
+            topRight = 'WILD';
+            accentColor = theme.jokerAccent;
+            badgeLabel = 'JOKER';
             body = `
-                <rect x="6" y="6" width="52" height="74" rx="6" fill="none" stroke="${theme.jokerAccent}" stroke-width="1.4" stroke-dasharray="3 2"/>
-                <polygon points="32,24 35.8,34 46.5,34.5 38,41 41,51.5 32,45.5 23,51.5 26,41 17.5,34.5 28.2,34" fill="${theme.jokerAccent}"/>
-                <circle cx="32" cy="39" r="3.2" fill="#fff"/>
-                <rect x="12" y="57" width="40" height="14" rx="4" fill="${theme.jokerAccent}"/>
-                <text x="32" y="67.5" text-anchor="middle" font-family="Georgia,serif" font-size="9.5" font-weight="700" letter-spacing="1" fill="#fff">JOKER</text>
+                <rect x="5" y="5" width="54" height="76" rx="6" fill="none" stroke="${theme.jokerAccent}" stroke-width="1.3" stroke-dasharray="3 2"/>
+                <polygon points="32,26 36,36 47,36.5 38.2,43 41.2,53.5 32,47.5 22.8,53.5 25.8,43 17,36.5 28,36" fill="${theme.jokerAccent}"/>
+                <circle cx="32" cy="41" r="3.4" fill="#fff"/>
             `;
         } else if (code === 'FL') {
             corner = 'F';
-            cornerColor = theme.flower;
-            body = drawFlowerArt(variant, theme) +
-                `<text x="32" y="76" text-anchor="middle" font-family="Georgia,serif" font-size="8" font-weight="700" letter-spacing="0.8" fill="${theme.flower}">FLOWER</text>`;
+            topRight = 'FLWR';
+            accentColor = theme.flower;
+            badgeLabel = 'FLOWER';
+            body = drawFlowerArt(variant, theme);
         } else if (code === 'DR') {
             corner = 'R';
-            cornerColor = theme.crak;
+            topRight = 'DRG';
+            accentColor = theme.crak;
+            badgeLabel = 'RED DRG';
             body = `
-                <text x="32" y="58" text-anchor="middle" font-family="'Noto Serif SC',Georgia,serif" font-size="34" font-weight="700" fill="${theme.crak}">中</text>
-                <text x="32" y="75" text-anchor="middle" font-family="system-ui,sans-serif" font-size="7.5" font-weight="700" letter-spacing="0.8" fill="${theme.crak}">RED</text>
+                <text x="32" y="53" text-anchor="middle" font-family="'Noto Serif SC',Georgia,serif" font-size="31" font-weight="700" fill="${theme.crak}">中</text>
             `;
         } else if (code === 'DG') {
             corner = 'G';
-            cornerColor = theme.bam;
+            topRight = 'DRG';
+            accentColor = theme.bam;
+            badgeLabel = 'GRN DRG';
             body = `
-                <text x="32" y="58" text-anchor="middle" font-family="'Noto Serif SC',Georgia,serif" font-size="32" font-weight="700" fill="${theme.bam}">發</text>
-                <text x="32" y="75" text-anchor="middle" font-family="system-ui,sans-serif" font-size="7.5" font-weight="700" letter-spacing="0.8" fill="${theme.bam}">GREEN</text>
+                <text x="32" y="53" text-anchor="middle" font-family="'Noto Serif SC',Georgia,serif" font-size="30" font-weight="700" fill="${theme.bam}">發</text>
             `;
         } else if (code === 'DW') {
             corner = '0';
-            cornerColor = theme.soap;
+            topRight = 'DRG';
+            accentColor = theme.soap;
+            badgeLabel = 'SOAP (0)';
             body = `
-                <rect x="13" y="23" width="38" height="44" rx="5" fill="none" stroke="${theme.soap}" stroke-width="3"/>
-                <rect x="18" y="28" width="28" height="34" rx="2.5" fill="none" stroke="${theme.soap}" stroke-width="1.3" stroke-dasharray="4 2.5"/>
-                <text x="32" y="76.5" text-anchor="middle" font-family="system-ui,sans-serif" font-size="7.5" font-weight="700" letter-spacing="0.7" fill="${theme.soap}">SOAP</text>
+                <rect x="14" y="25" width="36" height="36" rx="5" fill="none" stroke="${theme.soap}" stroke-width="3"/>
+                <rect x="19" y="30" width="26" height="26" rx="2.5" fill="none" stroke="${theme.soap}" stroke-width="1.3" stroke-dasharray="3.5 2"/>
+                <text x="32" y="48.5" text-anchor="middle" font-family="system-ui,sans-serif" font-size="16" font-weight="900" fill="${theme.soap}">0</text>
             `;
         } else if (code.startsWith('W')) {
-            corner = code[1];
-            cornerColor = theme.wind;
+            const wi = WIND_INFO[code] || { ch: code[1], full: 'WIND', letter: code[1] };
+            corner = wi.letter;
+            topRight = 'WIND';
+            accentColor = theme.wind;
+            badgeLabel = wi.full;
             body = `
-                <text x="32" y="58" text-anchor="middle" font-family="'Noto Serif SC',Georgia,serif" font-size="33" font-weight="700" fill="${theme.wind}">${WIND_CHARS[code] || code[1]}</text>
-                <text x="32" y="75" text-anchor="middle" font-family="system-ui,sans-serif" font-size="7.5" font-weight="700" letter-spacing="1" fill="${theme.wind}">WIND</text>
+                <text x="32" y="54" text-anchor="middle" font-family="'Noto Serif SC',Georgia,serif" font-size="31" font-weight="700" fill="${theme.wind}">${wi.ch}</text>
             `;
         } else {
             const num = parseInt(code[0], 10);
             const suit = code[1];
             corner = String(num);
             if (suit === 'D') {
-                cornerColor = theme.dot;
+                accentColor = theme.dot;
+                topRight = 'DOT';
+                badgeLabel = `${num} DOT`;
                 const pts = DOT_LAYOUTS[num] || [];
                 body = pts.map(([x, y, r, alt]) =>
                     drawDot(x, y, r, alt ? theme.dotAlt : theme.dot, alt ? theme.dot : theme.dotAlt, num === 1)
                 ).join('');
             } else if (suit === 'B') {
-                cornerColor = theme.bam;
+                accentColor = theme.bam;
+                topRight = 'BAM';
+                badgeLabel = `${num} BAM`;
                 body = drawBams(num, theme);
             } else if (suit === 'C') {
-                cornerColor = theme.crak;
+                accentColor = theme.crak;
+                topRight = 'CRAK';
+                badgeLabel = `${num} CRAK`;
                 body = `
-                    <text x="32" y="45" text-anchor="middle" font-family="'Noto Serif SC',Georgia,serif" font-size="25" font-weight="700" fill="${theme.crakSub}">${CHINESE_NUMS[num] || num}</text>
-                    <text x="32" y="71" text-anchor="middle" font-family="'Noto Serif SC',Georgia,serif" font-size="23" font-weight="700" fill="${theme.crak}">萬</text>
+                    <text x="32" y="41" text-anchor="middle" font-family="'Noto Serif SC',Georgia,serif" font-size="22" font-weight="700" fill="${theme.crakSub}">${CHINESE_NUMS[num] || num}</text>
+                    <text x="32" y="61" text-anchor="middle" font-family="'Noto Serif SC',Georgia,serif" font-size="20" font-weight="700" fill="${theme.crak}">萬</text>
                 `;
             }
         }
 
-        const suitTag = code.length === 2 && !code.startsWith('W') && !code.startsWith('D') && code !== 'FL' && code !== 'JK'
-            ? code[1] : '';
-
-        return `<svg class="tile-svg" viewBox="0 0 64 86" xmlns="http://www.w3.org/2000/svg" aria-label="${code}">
+        return `<svg class="tile-svg" viewBox="0 0 64 86" xmlns="http://www.w3.org/2000/svg" aria-label="${badgeLabel}">
             <rect x="1.5" y="1.5" width="61" height="83" rx="8.5" fill="${faceBg}" stroke="${theme.border}" stroke-width="2"/>
-            <path d="M5,78 Q32,84 59,78 L59,81 Q32,86 5,81 Z" fill="${theme.faceShadow}" opacity="0.65"/>
-            <text x="9" y="17" font-family="system-ui,-apple-system,sans-serif" font-size="12.5" font-weight="800" fill="${cornerColor}">${corner}</text>
-            ${suitTag ? `<text x="55" y="16" text-anchor="end" font-family="system-ui,sans-serif" font-size="8.5" font-weight="700" fill="${cornerColor}" opacity="0.65">${suitTag}</text>` : ''}
+            <path d="M8,2.5 L56,2.5 Q61.5,2.5 61.5,7.5 L2.5,7.5 Q2.5,2.5 8,2.5 Z" fill="${accentColor}" opacity="0.9"/>
+            <text x="7.5" y="21" font-family="system-ui,-apple-system,sans-serif" font-size="14" font-weight="900" fill="${accentColor}">${corner}</text>
+            ${topRight ? `<text x="56.5" y="19" text-anchor="end" font-family="system-ui,-apple-system,sans-serif" font-size="8.2" font-weight="900" fill="${accentColor}" opacity="0.88">${topRight}</text>` : ''}
             ${body}
+            ${renderBottomBadge(badgeLabel, accentColor, '#ffffff')}
         </svg>`;
     }
 
@@ -283,7 +308,7 @@
     }
 
     // =========================================================================
-    // TACTILE WEB AUDIO SOUND SYNTHESIZER (Ivory Tile Clacks & Parlor Chimes)
+    // TACTILE WEB AUDIO SOUND SYNTHESIZER
     // =========================================================================
     class MahjAudio {
         constructor() {
@@ -313,7 +338,6 @@
             const ctx = this._ensureCtx();
             if (!ctx) return;
             const now = ctx.currentTime;
-            // Short woody/ivory resonant transient
             const osc = ctx.createOscillator();
             const gain = ctx.createGain();
             osc.type = 'triangle';
