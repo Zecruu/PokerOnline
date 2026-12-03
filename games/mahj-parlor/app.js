@@ -43,7 +43,7 @@
             this.cardFilter = 'ALL';
             this.lastPhaseKey = '';
             this.lastDiscardCount = 0;
-            this.roundOverShownForRound = 0;
+            this.roundOverShownKey = '';
 
             // Menu selections
             this.createSeats = 4;
@@ -420,6 +420,7 @@
                     localStorage.setItem('mahj_player_token', lobby.myToken);
                 }
                 this.saveLastSession(lobby.code);
+                this.roundOverShownKey = '';
                 this.lobbyState = lobby;
                 this.syncLobbyTileTheme(lobby.settings && lobby.settings.tileTheme, false);
                 this.renderLobby();
@@ -638,7 +639,7 @@
             this.proCallMenuOpen = false;
             this.customOrder = [];
             this.sortMode = 'suit';
-            this.roundOverShownForRound = 0;
+            this.roundOverShownKey = '';
             clearTimeout(this.soloTimer);
 
             const seatCount = this.soloSeats;
@@ -665,8 +666,11 @@
 
         syncSoloView() {
             if (!this.soloGame) return;
-            this.onStateReceived(this.soloGame.getViewForPlayer(0));
-            this.scheduleSoloBots();
+            try {
+                this.onStateReceived(this.soloGame.getViewForPlayer(0));
+            } finally {
+                this.scheduleSoloBots();
+            }
         }
 
         scheduleSoloBots() {
@@ -741,6 +745,7 @@
             this.proCallMenuOpen = false;
             this.customOrder = [];
             this.sortMode = 'suit';
+            this.roundOverShownKey = '';
             this.clearLastSession();
             if (this.socket) {
                 this.socket.emit('mahj:leaveRoom');
@@ -783,10 +788,22 @@
             this.showScreen('gameScreen');
             this.renderGame();
 
-            // Show Round Over celebration once per round
-            if (nextState.phase === 'round_over' && this.roundOverShownForRound !== nextState.roundNumber) {
-                this.roundOverShownForRound = nextState.roundNumber;
-                this.openRoundOverModal();
+            // Handle Round Over once per unique table + round:
+            // - If a BOT wins (any bot!) or Wall Game: NEVER auto-open a fullscreen overlay or close the table!
+            //   Keep the table completely open with all hands revealed face-up and the inline winning line banner.
+            // - Only auto-open the celebration modal when a HUMAN player wins Mahjong.
+            const roundKey = `${this.roomCode || 'solo'}:${nextState.roundNumber}`;
+            if (nextState.phase === 'round_over' && this.roundOverShownKey !== roundKey) {
+                this.roundOverShownKey = roundKey;
+                const winSeat = nextState.winner ? nextState.players[nextState.winner.seat] : null;
+                const botWon = !!(winSeat && winSeat.isBot);
+                if (nextState.winner && !botWon) {
+                    this.openRoundOverModal();
+                } else if (nextState.winner && botWon) {
+                    this.showToast(`MAHJONG! ${nextState.winner.name} won — inspect their winning line & tiles on the table.`);
+                } else if (nextState.wallGame) {
+                    this.showToast('Wall Game (Draw) — inspect the revealed hands and click Play New Hand when ready.');
+                }
             }
         }
 
@@ -993,7 +1010,7 @@
                 T.audio.playShuffle();
                 this.syncSoloView();
             } else {
-                this.socket.emit('mahj:nextRound');
+                this.emitOnline('mahj:nextRound');
             }
         }
 
@@ -1451,15 +1468,49 @@
                 phasePill.textContent = st.wallGame ? 'WALL GAME' : 'MAHJONG!';
                 turnInd.textContent = st.winner ? `${st.winner.name} won the hand!` : 'Draw — Wall exhausted';
                 banner.classList.remove('hidden');
+
+                let inlineWinHtml = '';
+                if (st.winner && st.winner.win) {
+                    const winPlayer = st.players[st.winner.seat];
+                    const segs = st.winner.win.display.map(seg => `<span class="seg-${seg.color}">${seg.text}</span>`).join(' ');
+                    const winTiles = [];
+                    if (winPlayer) {
+                        for (const m of (winPlayer.exposed || [])) {
+                            for (const t of m.tiles) winTiles.push(t);
+                        }
+                        for (const t of E.sortTiles(winPlayer.hand || [], 'suit')) {
+                            winTiles.push(t);
+                        }
+                    }
+                    const howText = st.winner.isSelfPick
+                        ? `Self-picked from the wall • +${st.winner.totalWon} pts`
+                        : `Claimed from ${this.esc(st.winner.discarderName)} • +${st.winner.totalWon} pts`;
+                    inlineWinHtml = `
+                        <div class="inline-win-showcase">
+                            <div class="inline-win-line">
+                                <span class="inline-win-sec">${this.esc(st.winner.win.section)} (${st.winner.win.effectivePts} pts)</span>
+                                <span class="card-line-pattern inline-win-pattern">${segs}</span>
+                                <span class="inline-win-how">${howText}</span>
+                            </div>
+                            <div class="inline-win-tiles">
+                                ${winTiles.map(t => `<div class="tile-card xs">${T.renderTileSVG(t, this.themeId)}</div>`).join('')}
+                            </div>
+                        </div>
+                    `;
+                }
+
                 banner.innerHTML = `
-                    <div class="action-info">
-                        <h4>${st.winner ? `🏆 ${this.esc(st.winner.name)} won with ${this.esc(st.winner.win.section)}!` : 'Wall Game (Draw)'}</h4>
-                        <p>Inspect the table &amp; revealed hands below — only you can start a new hand.</p>
+                    <div class="round-over-banner-top">
+                        <div class="action-info">
+                            <h4>${st.winner ? `🏆 ${this.esc(st.winner.name)} won with ${this.esc(st.winner.win.section)}!` : 'Wall Game (Draw)'}</h4>
+                            <p>All hands are revealed on the table — take your time inspecting, then start a new hand when ready.</p>
+                        </div>
+                        <div class="action-btns">
+                            <button class="gold-btn" style="padding:7px 14px" id="btnReopenSummary">Scoreboard &amp; Proof</button>
+                            ${canStartNext ? '<button class="primary-btn tiny" id="btnBannerNewHand">Play New Hand</button>' : ''}
+                        </div>
                     </div>
-                    <div class="action-btns">
-                        <button class="gold-btn" style="padding:7px 14px" id="btnReopenSummary">View Winning Line</button>
-                        ${canStartNext ? '<button class="primary-btn tiny" id="btnBannerNewHand">Play New Hand</button>' : ''}
-                    </div>
+                    ${inlineWinHtml}
                 `;
                 document.getElementById('btnReopenSummary').onclick = () => this.openRoundOverModal();
                 const bn = document.getElementById('btnBannerNewHand');

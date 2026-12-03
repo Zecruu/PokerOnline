@@ -633,6 +633,51 @@ html, body {
   gap: 4px;
   align-items: center;
 }
+.round-over-banner-top {
+  width: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.inline-win-showcase {
+  width: 100%;
+  padding-top: 8px;
+  border-top: 1px solid rgba(201, 151, 56, 0.35);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.inline-win-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.inline-win-sec {
+  font-size: 0.72rem;
+  font-weight: 800;
+  text-transform: uppercase;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--emerald);
+  color: #fff;
+}
+.inline-win-pattern {
+  font-size: 0.96rem;
+}
+.inline-win-how {
+  font-size: 0.75rem;
+  color: var(--ink-muted);
+  font-weight: 600;
+}
+.inline-win-tiles {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+  align-items: center;
+}
 .opponent-seat.winner-seat {
   border-color: #ffda6b;
   box-shadow: 0 0 22px rgba(255, 218, 107, 0.55);

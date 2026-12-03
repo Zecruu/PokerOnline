@@ -664,10 +664,11 @@ function registerMahjongHandlers(io) {
             if (typeof ack === 'function') ack(res);
         });
 
-        socket.on('mahj:nextRound', (_, ack) => {
-            const room = findSocketRoom(socket);
+        socket.on('mahj:nextRound', (data, ack) => {
+            const room = findSocketRoom(socket, data);
             if (!room || !room.game || room.game.phase !== 'round_over') return;
-            if (room.hostToken !== socket.data.playerToken) {
+            const tok = (socket.data && socket.data.playerToken) || (data && data.playerToken);
+            if (room.hostToken !== tok) {
                 const err = { ok: false, error: 'Waiting for host to deal next hand.' };
                 socket.emit('mahj:error', err);
                 if (typeof ack === 'function') ack(err);
