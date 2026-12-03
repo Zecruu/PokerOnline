@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>Pastel Town — Cozy City Builder Tycoon</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@500;600;700&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Pastel Rainbow HUD -->
+    <header class="top-hud">
+      <div class="hud-left">
+        <a href="/" class="hub-pill" title="Back to Zecru Hub">←</a>
+        <div class="brand-chip">
+          <span class="rainbow-dot"></span>
+          <strong>PASTEL TOWN</strong>
+        </div>
+      </div>
+
+      <div class="stat-pills">
+        <div class="stat-pill coins">
+          <span class="stat-icon">🪙</span>
+          <div>
+            <strong id="hudCoins">$200</strong>
+            <small id="hudRate">+$0/s</small>
+          </div>
+        </div>
+        <div class="stat-pill pop">
+          <span class="stat-icon">🧑‍🤝‍🧑</span>
+          <div>
+            <strong id="hudPop">0</strong>
+            <small>Citizens</small>
+          </div>
+        </div>
+        <div class="stat-pill happy">
+          <span class="stat-icon">💖</span>
+          <div>
+            <strong id="hudHappy">80%</strong>
+            <small>Happy</small>
+          </div>
+        </div>
+        <div class="stat-pill safe">
+          <span class="stat-icon">🚓</span>
+          <div>
+            <strong id="hudSafe">50%</strong>
+            <small>Safety</small>
+          </div>
+        </div>
+      </div>
+
+      <div class="hud-right">
+        <button id="btnExpandTown" class="expand-btn" title="Expand Island Size">Expand 10×10</button>
+        <button id="btnCenterCam" class="icon-btn" title="Center Camera">⌖</button>
+        <button id="btnZoomIn" class="icon-btn" title="Zoom In">+</button>
+        <button id="btnZoomOut" class="icon-btn" title="Zoom Out">−</button>
+        <button id="btnMute" class="icon-btn" title="Toggle Sound">🔊</button>
+        <button id="btnResetTown" class="icon-btn" title="Reset Town">↺</button>
+      </div>
+    </header>
+
+    <!-- Active Quest Bar -->
+    <div id="questBar" class="quest-bar">
+      <span class="quest-badge">🎯 QUEST</span>
+      <span id="questTitle" class="quest-title">Loading town...</span>
+      <span id="questReward" class="quest-reward">+$0</span>
+    </div>
+
+    <!-- Fullscreen 60fps Isometric Canvas -->
+    <main class="canvas-stage">
+      <canvas id="townCanvas"></canvas>
+
+      <!-- Live Tool Hint Pill -->
+      <div id="toolBanner" class="tool-banner hidden">
+        <span id="toolBannerText">Tap an empty grass tile to build</span>
+        <button id="btnCancelTool" class="mini-pill">Done</button>
+      </div>
+
+      <!-- Building Inspector Card (when tapping an existing building) -->
+      <div id="inspectorCard" class="inspector-card hidden">
+        <div class="insp-head">
+          <div>
+            <strong id="inspName">Building</strong>
+            <span id="inspLevel" class="lvl-pill">Lv.1</span>
+          </div>
+          <button id="btnCloseInspector" class="close-x">✕</button>
+        </div>
+        <div id="inspStats" class="insp-stats"></div>
+        <div id="inspCombos" class="insp-combos"></div>
+        <div class="insp-actions">
+          <button id="btnUpgradeBld" class="upgrade-btn">Upgrade</button>
+          <button id="btnBulldozeBld" class="danger-btn">Clear</button>
+        </div>
+      </div>
+    </main>
+
+    <!-- Bottom Thumb-Friendly Pastel Build Dock -->
+    <footer class="build-dock">
+      <div class="cat-tabs" id="catTabs">
+        <button class="cat-tab active" data-cat="inspect">👆 Inspect</button>
+        <button class="cat-tab" data-cat="infra">🛣️ Roads</button>
+        <button class="cat-tab" data-cat="home">🏠 Homes</button>
+        <button class="cat-tab" data-cat="shop">🧁 Shops</button>
+        <button class="cat-tab" data-cat="civic">🚓 Parks &amp; Cops</button>
+        <button class="cat-tab" data-cat="landmark">🎡 Landmarks</button>
+        <button class="cat-tab bulldoze-tab" data-cat="bulldoze">🧹 Clear</button>
+      </div>
+      <div id="buildPalette" class="build-palette hidden"></div>
+    </footer>
+  </div>
+
+  <!-- Welcome Back Offline AFK Vault Modal -->
+  <div id="afkModal" class="modal-overlay hidden">
+    <div class="modal-card">
+      <div class="modal-rainbow-bar"></div>
+      <h2>Welcome Back, Mayor!</h2>
+      <p id="afkSubtitle">While you were away, your pastel town kept bustling!</p>
+      <div class="afk-amount" id="afkAmount">+$0</div>
+      <button id="btnCollectAfk" class="upgrade-btn full">Collect Coins ✨</button>
+    </div>
+  </div>
+
+  <!-- Toast -->
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="sim.js"></script>
+  <script src="renderer.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

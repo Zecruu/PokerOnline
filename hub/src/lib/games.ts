@@ -16,6 +16,17 @@ export interface Game {
 
 export const GAMES: Game[] = [
   {
+    id: "pastel-town",
+    title: "Pastel Town",
+    description:
+      "A cozy Pastel Rainbow isometric city builder! Place homes, bakeries, parks, and police stations — watch cars, cops, and citizens bring your town to life.",
+    thumbnail: "/games/pastel-town/thumbnail.svg",
+    href: "/games/pastel-town/index.html",
+    badge: "NEW",
+    badgeColor: "gold",
+    isFree: true,
+  },
+  {
     id: "mahj-parlor",
     title: "Mahj Parlor",
     description:
