@@ -17,6 +17,7 @@ const HOLD_TIMER_MS = 30000;
 const FAST_CLAIM_MS = 12000;
 const BOT_STEP_DELAY_MS = 700;
 const EMPTY_ROOM_TTL_MS = 15 * 60 * 1000; // Keep disconnected rooms alive 15 minutes so host & players can rejoin!
+const VALID_THEMES = ['porcelain', 'miami', 'christmas', 'medieval', 'blossom', 'jade'];
 
 function getClaimTimeoutMs(mode, isHeld) {
     if (mode === 'off') return 0; // 0 = No timer (unlimited)
@@ -244,6 +245,7 @@ function registerMahjongHandlers(io) {
             charlestonMode: room.settings.charlestonMode || 'full',
             holdTimerMode: room.settings.holdTimerMode || '30s',
             assistMode: room.settings.assistMode || 'beginner',
+            botDifficulty: room.settings.botDifficulty || 'normal',
             blankCount: room.settings.blankCount || 0,
             roundNumber,
             dealerSeat,
@@ -524,7 +526,9 @@ function registerMahjongHandlers(io) {
             const charlestonMode = ['full', 'quick', 'off'].includes(data && data.charlestonMode) ? data.charlestonMode : 'full';
             const holdTimerMode = ['30s', 'off', '12s'].includes(data && data.holdTimerMode) ? data.holdTimerMode : '30s';
             const assistMode = (data && data.assistMode === 'pro') ? 'pro' : 'beginner';
+            const botDifficulty = ['easy', 'normal', 'hard'].includes(data && data.botDifficulty) ? data.botDifficulty : 'normal';
             const blankCount = [0, 2, 4, 6].includes(Number(data && data.blankCount)) ? Number(data.blankCount) : 0;
+            const tileTheme = VALID_THEMES.includes(data && data.tileTheme) ? data.tileTheme : 'porcelain';
             const isPublic = !!(data && data.isPublic);
 
             const code = generateRoomCode(rooms);
@@ -533,7 +537,7 @@ function registerMahjongHandlers(io) {
                 hostToken: token,
                 isPublic,
                 status: 'lobby',
-                settings: { targetSeats, fillWithBots, charlestonMode, holdTimerMode, assistMode, blankCount },
+                settings: { targetSeats, fillWithBots, charlestonMode, holdTimerMode, assistMode, botDifficulty, blankCount, tileTheme },
                 lobbyPlayers: [{ token, socketId: socket.id, name, connected: true, disconnectedAt: null }],
                 game: null,
                 botTimer: null,
@@ -596,7 +600,7 @@ function registerMahjongHandlers(io) {
                 hostToken: token,
                 isPublic: true,
                 status: 'lobby',
-                settings: { targetSeats, fillWithBots: false, charlestonMode: 'quick', holdTimerMode: '30s', assistMode: 'beginner', blankCount: 0 },
+                settings: { targetSeats, fillWithBots: false, charlestonMode: 'quick', holdTimerMode: '30s', assistMode: 'beginner', botDifficulty: 'normal', blankCount: 0, tileTheme: VALID_THEMES.includes(data && data.tileTheme) ? data.tileTheme : 'porcelain' },
                 lobbyPlayers: [{ token, socketId: socket.id, name, connected: true, disconnectedAt: null }],
                 game: null,
                 botTimer: null,
@@ -634,8 +638,14 @@ function registerMahjongHandlers(io) {
             if (['beginner', 'pro'].includes(data && data.assistMode)) {
                 room.settings.assistMode = data.assistMode;
             }
+            if (['easy', 'normal', 'hard'].includes(data && data.botDifficulty)) {
+                room.settings.botDifficulty = data.botDifficulty;
+            }
             if ([0, 2, 4, 6].includes(Number(data && data.blankCount))) {
                 room.settings.blankCount = Number(data.blankCount);
+            }
+            if (VALID_THEMES.includes(data && data.tileTheme)) {
+                room.settings.tileTheme = data.tileTheme;
             }
             emitLobby(room);
         });

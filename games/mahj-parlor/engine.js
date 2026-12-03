@@ -1239,109 +1239,418 @@
     }
 
     // =========================================================================
-    // 6. STRICTLY FAIR AI BOT (Never peeks at hidden wall or opponent hands)
+    // 6. STRICTLY FAIR 3-TIER AI BOT (Easy / Normal / Hard — ZERO Cheating!)
+    //    NEVER peeks at the hidden wall or opponent concealed hands.
+    //    Uses ONLY its own rack + public discards + public exposures.
     // =========================================================================
     const MahjBot = {
+        getTotalInDeck(code) {
+            if (code === 'FL' || code === 'JK') return 8;
+            return 4;
+        },
+
+        buildVisibleCounts(hand, publicDiscards, allExposed) {
+            const visible = {};
+            for (const d of (publicDiscards || [])) {
+                if (d && d.tile) visible[d.tile.code] = (visible[d.tile.code] || 0) + 1;
+            }
+            for (const exList of (allExposed || [])) {
+                for (const m of (exList || [])) {
+                    for (const t of (m.tiles || [])) {
+                        visible[t.code] = (visible[t.code] || 0) + 1;
+                    }
+                }
+            }
+            const seenTotal = Object.assign({}, visible);
+            for (const t of (hand || [])) {
+                seenTotal[t.code] = (seenTotal[t.code] || 0) + 1;
+            }
+            return { visible, seenTotal };
+        },
+
+        /**
+         * Live-viability evaluator (used by Hard bot):
+         * Scores all card instantiations factoring in exact remaining UNSEEN tiles
+         * on the table (eliminates mathematically dead lines & prioritizes high-outs live lines!).
+         */
+        evaluateLiveHands(hand, exposed, publicDiscards, allExposed, limit) {
+            const { counts, jokers } = countTiles(hand);
+            const { seenTotal } = this.buildVisibleCounts(hand, publicDiscards, allExposed);
+            const unseenJokers = Math.max(0, 8 - (seenTotal['JK'] || 0));
+
+            const bestPerPattern = [];
+            for (const pat of PARLOR_CARD) {
+                const insts = COMPILED_BY_PATTERN[pat.id];
+                let bestRes = null;
+                let bestScore = -1e9;
+
+                for (let i = 0; i < insts.length; i++) {
+                    const baseRes = scoreInstantiation(counts, jokers, exposed, insts[i], false);
+                    if (!baseRes) continue;
+                    // Quick prune: don't detail-score awful instantiations if we already have much better
+                    if (bestRes && baseRes.missing > bestRes.missing + 2) continue;
+
+                    const det = scoreInstantiation(counts, jokers, exposed, insts[i], true);
+                    // Check live-tile feasibility against public table counts!
+                    let dead = false;
+                    let jokerDemand = 0;
+                    let liveOuts = 0;
+                    const seenNeedCode = new Set();
+
+                    for (const s of det.slots) {
+                        if (s.missing <= 0) continue;
+                        const maxCopies = this.getTotalInDeck(s.code);
+                        const unseenNat = Math.max(0, maxCopies - (seenTotal[s.code] || 0));
+                        if (!s.jokerAllowed) {
+                            if (unseenNat < s.missing) {
+                                dead = true;
+                                break;
+                            }
+                        } else {
+                            if (unseenNat < s.missing) {
+                                jokerDemand += (s.missing - unseenNat);
+                            }
+                        }
+                        if (!seenNeedCode.has(s.code)) {
+                            seenNeedCode.add(s.code);
+                            liveOuts += unseenNat;
+                        }
+                    }
+                    if (!dead && jokerDemand > unseenJokers) dead = true;
+                    if (dead) continue;
+
+                    // Add unseen joker outs if any missing slot accepts Jokers
+                    const anyJokerNeed = det.slots.some(s => s.missing > 0 && s.jokerAllowed);
+                    if (anyJokerNeed) liveOuts += unseenJokers;
+
+                    // Composite tournament win-speed score
+                    const score = (14 - det.missing) * 120
+                        + Math.min(liveOuts, 36) * 4.5
+                        + (pat.concealed ? -18 : 12)
+                        + pat.points * 0.25
+                        - (det.jokersUsed * 1.5);
+
+                    if (score > bestScore) {
+                        bestScore = score;
+                        bestRes = {
+                            patternId: pat.id,
+                            section: pat.section,
+                            points: pat.points,
+                            concealed: pat.concealed,
+                            missing: det.missing,
+                            liveOuts,
+                            liveScore: score,
+                            slots: det.slots,
+                            neededCodes: det.neededCodes
+                        };
+                    }
+                }
+                if (bestRes) bestPerPattern.push(bestRes);
+            }
+
+            bestPerPattern.sort((a, b) => b.liveScore - a.liveScore);
+            return limit ? bestPerPattern.slice(0, limit) : bestPerPattern;
+        },
+
+        /**
+         * Defensive danger estimator (Hard bot):
+         * Estimates how risky it is to discard `code` based ONLY on opponents' public exposures.
+         */
+        estimateDiscardDanger(code, mySeat, allExposed) {
+            if (!allExposed || code === 'JK' || code === 'BL') return 0;
+            let danger = 0;
+            for (let s = 0; s < allExposed.length; s++) {
+                if (s === mySeat) continue;
+                const ex = allExposed[s] || [];
+                if (ex.length === 0) continue;
+                const threat = ex.length >= 2 ? 2.4 : 1.0; // 2+ exposures = opponent is very close!
+                for (const meld of ex) {
+                    if (meld.code === code) {
+                        danger += 12 * threat; // Could feed a Kong/Quint or Mahjong!
+                    } else if (code.length === 2 && meld.code.length === 2 &&
+                        SUITS.includes(code[1]) && SUITS.includes(meld.code[1])) {
+                        const n1 = parseInt(code[0], 10);
+                        const n2 = parseInt(meld.code[0], 10);
+                        if (code[1] === meld.code[1] && Math.abs(n1 - n2) <= 2) {
+                            danger += 5 * threat; // Same suit nearby number (run / even / odd)
+                        } else if (n1 === n2) {
+                            danger += 4 * threat; // Same like-number across suits
+                        }
+                    } else if (code === 'FL' && meld.code === 'FL') {
+                        danger += 8 * threat;
+                    } else if (DRAGONS.includes(code) && meld.code.length === 2 && SUIT_DRAGON[meld.code[1]] === code) {
+                        danger += 6 * threat; // Matching dragon for opponent's exposed suit!
+                    }
+                }
+            }
+            return danger;
+        },
+
         /**
          * Score every tile in the bot's hand by how strongly it supports top candidate hands.
          * Lower utility = better candidate to pass or discard.
          */
-        scoreHandTiles(hand, exposed, publicDiscards, allExposed) {
-            const topHands = evaluateBestHands(hand, exposed, 5);
-            // Count visible dead tiles on table (only public information!)
-            const visibleCounts = {};
-            for (const d of (publicDiscards || [])) {
-                visibleCounts[d.tile.code] = (visibleCounts[d.tile.code] || 0) + 1;
-            }
-            for (const exList of (allExposed || [])) {
-                for (const m of exList) {
-                    for (const t of m.tiles) {
-                        visibleCounts[t.code] = (visibleCounts[t.code] || 0) + 1;
-                    }
-                }
-            }
+        scoreHandTiles(hand, exposed, publicDiscards, allExposed, difficulty) {
+            const diff = difficulty || 'normal';
+            const topHands = (diff === 'hard')
+                ? this.evaluateLiveHands(hand, exposed, publicDiscards, allExposed, 6)
+                : evaluateBestHands(hand, exposed, diff === 'easy' ? 2 : 5);
 
-            // Compute utility for each tile uid
+            const { visible } = this.buildVisibleCounts(hand, publicDiscards, allExposed);
+
             const utility = {};
             const codeCountInHand = {};
             for (const t of hand) codeCountInHand[t.code] = (codeCountInHand[t.code] || 0) + 1;
 
             for (const t of hand) {
                 if (t.code === 'JK') {
-                    utility[t.uid] = 1000; // Never discard a Joker
+                    utility[t.uid] = 10000; // Never discard a Joker
                     continue;
                 }
                 if (t.code === 'BL') {
-                    utility[t.uid] = 850; // Keep Blank to swap for any needed discard!
+                    utility[t.uid] = 8500; // Keep Blank to swap for any needed discard!
                     continue;
                 }
                 let score = 0;
                 topHands.forEach((h, rank) => {
-                    const weight = (rank === 0 ? 12 : (rank === 1 ? 5 : 2)) / Math.max(1, h.missing);
+                    const weight = (rank === 0 ? 14 : (rank === 1 ? 6 : 2.5)) / Math.max(1, h.missing);
                     let neededTotal = 0;
                     for (const s of h.slots) {
                         if (!s.exposed && s.code === t.code) neededTotal += s.count;
                     }
                     if (neededTotal > 0) {
-                        // Useful tile! Extra value if we don't hold excess copies
                         const have = codeCountInHand[t.code] || 0;
-                        score += weight * (have <= neededTotal ? 3 : 0.6);
+                        score += weight * (have <= neededTotal ? 3.2 : 0.5);
                     }
                 });
-                // Slight preference to keep flowers and pairs early
-                if (t.code === 'FL') score += 1.2;
-                if ((codeCountInHand[t.code] || 0) >= 2) score += 0.8;
-                // Defensive tie-breaker: slightly prefer discarding tiles already seen dead on table
-                const deadSeen = visibleCounts[t.code] || 0;
-                score -= deadSeen * 0.25;
+                if (t.code === 'FL') score += 1.5;
+                if ((codeCountInHand[t.code] || 0) >= 2) score += 1.0;
+                if (diff !== 'easy') {
+                    const deadSeen = visible[t.code] || 0;
+                    score -= deadSeen * 0.35;
+                }
                 utility[t.uid] = score;
             }
             return { utility, topHands };
         },
 
-        chooseCharlestonPass(hand) {
-            const { utility } = this.scoreHandTiles(hand, [], [], []);
+        chooseCharlestonPass(hand, difficulty) {
+            const diff = difficulty || 'normal';
             const passable = hand.filter(t => t.code !== 'JK' && t.code !== 'BL');
+            if (diff === 'easy') {
+                // Casual pass: basic top-2 hand check with slight noise
+                const { utility } = this.scoreHandTiles(hand, [], [], [], 'easy');
+                passable.sort((a, b) => (utility[a.uid] || 0) - (utility[b.uid] || 0));
+                return passable.slice(0, 3).map(t => t.uid);
+            }
+            if (diff === 'hard') {
+                // Iteratively peel off the 3 tiles whose removal leaves the highest multi-line live hand score!
+                const chosen = [];
+                let remHand = hand.slice();
+                for (let step = 0; step < 3; step++) {
+                    const seenCodes = new Set();
+                    let bestUid = null;
+                    let bestKeepScore = -1e9;
+                    for (const t of remHand) {
+                        if (t.code === 'JK' || t.code === 'BL') continue;
+                        if (seenCodes.has(t.code)) continue;
+                        seenCodes.add(t.code);
+                        const trial = remHand.filter(x => x.uid !== t.uid);
+                        const top = this.evaluateLiveHands(trial, [], [], [], 3);
+                        const keepScore = (top[0] ? top[0].liveScore : 0)
+                            + (top[1] ? top[1].liveScore * 0.35 : 0)
+                            + (top[2] ? top[2].liveScore * 0.15 : 0);
+                        if (keepScore > bestKeepScore) {
+                            bestKeepScore = keepScore;
+                            bestUid = t.uid;
+                        }
+                    }
+                    if (!bestUid) break;
+                    chosen.push(bestUid);
+                    remHand = remHand.filter(x => x.uid !== bestUid);
+                }
+                return chosen;
+            }
+            const { utility } = this.scoreHandTiles(hand, [], [], [], 'normal');
             passable.sort((a, b) => (utility[a.uid] || 0) - (utility[b.uid] || 0));
             return passable.slice(0, 3).map(t => t.uid);
         },
 
-        chooseCharlestonVote(hand) {
-            const top = evaluateBestHands(hand, [], 1)[0];
-            // Continue 2nd Charleston if hand still needs >= 6 tiles
+        chooseCharlestonVote(hand, difficulty) {
+            const top = (difficulty === 'hard')
+                ? this.evaluateLiveHands(hand, [], [], [], 1)[0]
+                : evaluateBestHands(hand, [], 1)[0];
+            if (difficulty === 'hard') return !top || top.missing >= 5;
             return !top || top.missing >= 6;
         },
 
-        chooseCourtesyCount(hand) {
-            const top = evaluateBestHands(hand, [], 1)[0];
+        chooseCourtesyCount(hand, difficulty) {
+            const top = (difficulty === 'hard')
+                ? this.evaluateLiveHands(hand, [], [], [], 1)[0]
+                : evaluateBestHands(hand, [], 1)[0];
             if (!top) return 2;
+            if (difficulty === 'hard') {
+                if (top.missing <= 4) return 0;
+                if (top.missing <= 5) return 1;
+                if (top.missing <= 7) return 2;
+                return 3;
+            }
             if (top.missing <= 4) return 0;
             if (top.missing <= 6) return 1;
             return 2;
         },
 
-        chooseDiscard(hand, exposed, publicDiscards, allExposed) {
-            const { utility } = this.scoreHandTiles(hand, exposed, publicDiscards, allExposed);
+        chooseDiscard(hand, exposed, publicDiscards, allExposed, difficulty, mySeat) {
+            const diff = difficulty || 'normal';
+
+            // HARD BOT: Exact 1-ply lookahead over every unique discard + live-tile probability + defensive reading!
+            if (diff === 'hard') {
+                const seenCodes = new Set();
+                let bestUid = hand[0].uid;
+                let bestScore = -1e12;
+                const myTopNow = this.evaluateLiveHands(hand, exposed, publicDiscards, allExposed, 1)[0];
+                const amReadySoon = myTopNow && myTopNow.missing <= 2;
+
+                for (const t of hand) {
+                    if (seenCodes.has(t.code)) continue;
+                    seenCodes.add(t.code);
+
+                    const simHand = hand.filter(x => x.uid !== t.uid);
+                    const top = this.evaluateLiveHands(simHand, exposed, publicDiscards, allExposed, 3);
+                    const primary = top[0] ? top[0].liveScore : -500;
+                    const backup = top[1] ? top[1].liveScore * 0.25 : 0;
+
+                    let score = primary + backup;
+                    // Never discard Jokers or Blanks unless literally no other choice
+                    if (t.code === 'JK') score -= 50000;
+                    if (t.code === 'BL') score -= 25000;
+
+                    // Defensive play: avoid feeding opponents' visible exposures (relaxed slightly if we're 1 away!)
+                    const danger = this.estimateDiscardDanger(t.code, mySeat, allExposed);
+                    score -= amReadySoon ? (danger * 0.6) : (danger * 2.2);
+
+                    if (score > bestScore) {
+                        bestScore = score;
+                        bestUid = t.uid;
+                    }
+                }
+                return bestUid;
+            }
+
+            const { utility } = this.scoreHandTiles(hand, exposed, publicDiscards, allExposed, diff);
             const candidates = hand.slice().sort((a, b) => (utility[a.uid] || 0) - (utility[b.uid] || 0));
             return candidates[0].uid;
         },
 
-        chooseClaim(hand, exposed, discardTile, legalClaims) {
+        chooseBlankSwap(hand, exposed, publicDiscards, allExposed, difficulty) {
+            const blankInHand = hand.find(t => t.code === 'BL');
+            if (!blankInHand || !publicDiscards || publicDiscards.length === 0) return null;
+
+            const diff = difficulty || 'normal';
+            if (diff === 'easy') return null; // Easy bot doesn't actively hunt Blank swaps
+
+            if (diff === 'hard') {
+                // Test EVERY unique non-Blank/non-Joker tile in the discard pile and pick the single best live swap!
+                const baseTop = this.evaluateLiveHands(hand, exposed, publicDiscards, allExposed, 1)[0];
+                const baseScore = baseTop ? baseTop.liveScore : -1e9;
+                const baseMissing = baseTop ? baseTop.missing : 14;
+
+                let bestIdx = -1;
+                let bestGainScore = baseScore;
+                const testedCodes = new Set();
+
+                for (let idx = 0; idx < publicDiscards.length; idx++) {
+                    const dt = publicDiscards[idx] && publicDiscards[idx].tile;
+                    if (!dt || dt.code === 'BL' || dt.code === 'JK') continue;
+                    if (testedCodes.has(dt.code)) continue;
+                    testedCodes.add(dt.code);
+
+                    const simHand = hand.map(x => x.uid === blankInHand.uid ? dt : x);
+                    if (checkMahjong(simHand, exposed)) {
+                        return { discardIndex: idx, blankTileUid: blankInHand.uid }; // Immediate Mahjong!
+                    }
+                    const topAfter = this.evaluateLiveHands(simHand, exposed, publicDiscards, allExposed, 1)[0];
+                    if (topAfter && topAfter.missing < baseMissing && topAfter.liveScore > bestGainScore + 40) {
+                        // Only burn a Blank early if it's a huge live jump or we're close (<= 4 away after swap)
+                        if (topAfter.missing <= 4 || baseMissing - topAfter.missing >= 1) {
+                            bestGainScore = topAfter.liveScore;
+                            bestIdx = idx;
+                        }
+                    }
+                }
+                return bestIdx !== -1 ? { discardIndex: bestIdx, blankTileUid: blankInHand.uid } : null;
+            }
+
+            // Normal bot: grab first discard matching #1 needed code
+            const topBefore = evaluateBestHands(hand, exposed, 1)[0];
+            if (topBefore && topBefore.neededCodes && topBefore.neededCodes.length > 0) {
+                const needSet = new Set(topBefore.neededCodes);
+                const matchIdx = publicDiscards.findIndex(d => d.tile && d.tile.code !== 'BL' && d.tile.code !== 'JK' && needSet.has(d.tile.code));
+                if (matchIdx !== -1) return { discardIndex: matchIdx, blankTileUid: blankInHand.uid };
+            }
+            return null;
+        },
+
+        chooseClaim(hand, exposed, discardTile, legalClaims, publicDiscards, allExposed, difficulty, mySeat) {
             if (!legalClaims || legalClaims.length === 0) return { type: 'pass' };
-            // Always take Mahjong!
+            // Every bot ALWAYS claims Mahjong!
             const mj = legalClaims.find(c => c.type === 'mahjong');
             if (mj) return { type: 'mahjong' };
 
-            // Compare best missing BEFORE vs AFTER exposure
+            const diff = difficulty || 'normal';
+
+            // HARD BOT: Exact live-viability + post-discard lookahead for every legal exposure!
+            if (diff === 'hard') {
+                const beforeLive = this.evaluateLiveHands(hand, exposed, publicDiscards, allExposed, 1)[0];
+                const beforeMissing = beforeLive ? beforeLive.missing : 14;
+                const beforeScore = beforeLive ? beforeLive.liveScore : -1e9;
+
+                let bestClaim = null;
+                let bestAfterScore = beforeScore;
+
+                for (const c of legalClaims) {
+                    if (c.type === 'mahjong') continue;
+                    const simHand = hand.slice();
+                    let natRem = c.naturalsUsed;
+                    let jkrRem = c.jokersUsed;
+                    const usedTiles = [discardTile];
+                    for (let i = simHand.length - 1; i >= 0; i--) {
+                        if (natRem > 0 && simHand[i].code === c.code) {
+                            usedTiles.push(simHand.splice(i, 1)[0]);
+                            natRem--;
+                        } else if (jkrRem > 0 && simHand[i].code === 'JK') {
+                            usedTiles.push(simHand.splice(i, 1)[0]);
+                            jkrRem--;
+                        }
+                    }
+                    const simExposed = exposed.concat([{ code: c.code, count: c.count, tiles: usedTiles }]);
+                    // Simulate best discard after exposing to evaluate true resulting 13-tile state!
+                    const afterLive = this.evaluateLiveHands(simHand, simExposed, publicDiscards, allExposed, 1)[0];
+                    if (!afterLive) continue; // Dead or blocked exposure — NEVER claim!
+
+                    // Claim whenever it strictly improves distance to a LIVE, winnable hand (and isn't overly early with weak outs)
+                    const strongProgress = afterLive.missing < beforeMissing &&
+                        (afterLive.missing <= 5 || (afterLive.missing <= 6 && afterLive.liveOuts >= 12));
+                    const alreadyExposedAdvance = exposed.length > 0 && afterLive.missing <= beforeMissing && afterLive.liveScore > beforeScore + 30;
+
+                    if ((strongProgress || alreadyExposedAdvance) && afterLive.liveScore > bestAfterScore) {
+                        bestAfterScore = afterLive.liveScore;
+                        bestClaim = c;
+                    }
+                }
+                return bestClaim ? { type: bestClaim.type } : { type: 'pass' };
+            }
+
+            // EASY / NORMAL BOT
             const beforeBest = evaluateBestHands(hand, exposed, 1)[0];
             const beforeMissing = beforeBest ? beforeBest.missing : 14;
+            const maxCommitDist = (diff === 'easy') ? 2 : 4;
 
             let bestClaim = null;
             let bestAfterMissing = beforeMissing;
 
             for (const c of legalClaims) {
                 if (c.type === 'mahjong') continue;
-                // Simulate removing needed tiles & adding exposure
                 const simHand = hand.slice();
                 let natRem = c.naturalsUsed;
                 let jkrRem = c.jokersUsed;
@@ -1357,8 +1666,7 @@
                 }
                 const simExposed = exposed.concat([{ code: c.code, count: c.count, tiles: usedTiles }]);
                 const afterBest = evaluateBestHands(simHand, simExposed, 1)[0];
-                if (afterBest && afterBest.missing < bestAfterMissing && afterBest.missing <= 4) {
-                    // Only expose when reasonably committed (<= 4 away after exposing) & strictly improves hand
+                if (afterBest && afterBest.missing < bestAfterMissing && afterBest.missing <= maxCommitDist) {
                     bestAfterMissing = afterBest.missing;
                     bestClaim = c;
                 }
@@ -1393,6 +1701,7 @@
             this.charlestonMode = opts.charlestonMode || 'full';
             this.holdTimerMode = ['30s', 'off', '12s'].includes(opts.holdTimerMode) ? opts.holdTimerMode : '30s';
             this.assistMode = (opts.assistMode === 'pro') ? 'pro' : 'beginner';
+            this.botDifficulty = ['easy', 'normal', 'hard'].includes(opts.botDifficulty) ? opts.botDifficulty : 'normal';
             this.blankCount = [0, 2, 4, 6].includes(Number(opts.blankCount)) ? Number(opts.blankCount) : 0;
             this.roundNumber = opts.roundNumber || 1;
             this.scores = Object.assign({}, opts.scores || {});
@@ -1981,6 +2290,8 @@
             if (this.phase === 'round_over') return false;
             if (this.tableHold) return false; // Respect active player HOLD!
             let acted = false;
+            const diff = this.botDifficulty || 'normal';
+            const allExposed = this.players.map(p => p.exposed);
 
             if (this.phase === 'charleston') {
                 const step = this.getCurrentCharlestonStep();
@@ -1990,15 +2301,15 @@
                     if (this.charlestonSubmissions[s] !== undefined) continue;
 
                     if (step.type === 'vote') {
-                        this.submitCharlestonVote(s, MahjBot.chooseCharlestonVote(this.players[s].hand));
+                        this.submitCharlestonVote(s, MahjBot.chooseCharlestonVote(this.players[s].hand, diff));
                         acted = true;
                     } else if (step.type === 'courtesy') {
-                        const cnt = MahjBot.chooseCourtesyCount(this.players[s].hand);
-                        const passUids = MahjBot.chooseCharlestonPass(this.players[s].hand).slice(0, cnt);
+                        const cnt = MahjBot.chooseCourtesyCount(this.players[s].hand, diff);
+                        const passUids = MahjBot.chooseCharlestonPass(this.players[s].hand, diff).slice(0, cnt);
                         this.submitCourtesyPass(s, passUids);
                         acted = true;
                     } else {
-                        const passUids = MahjBot.chooseCharlestonPass(this.players[s].hand);
+                        const passUids = MahjBot.chooseCharlestonPass(this.players[s].hand, diff);
                         this.submitCharlestonPass(s, passUids, 0);
                         acted = true;
                     }
@@ -2016,7 +2327,11 @@
                         this.players[s].hand,
                         this.players[s].exposed,
                         this.pendingDiscard.tile,
-                        this.pendingDiscard.eligible[s]
+                        this.pendingDiscard.eligible[s],
+                        this.discards,
+                        allExposed,
+                        diff,
+                        s
                     );
                     this.submitClaim(s, choice.type);
                     acted = true;
@@ -2032,45 +2347,45 @@
                     return true;
                 }
                 if (this.phase === 'play_discard') {
-                    // Check self-pick Mahjong first
+                    // 1. Check self-pick Mahjong first
                     const win = checkMahjong(cur.hand, cur.exposed);
                     if (win) {
                         this.declareSelfMahjong(cur.seat);
                         return true;
                     }
-                    // Check beneficial Joker exchange
-                    const swaps = getLegalJokerSwaps(cur.hand, this.players);
-                    if (swaps.length > 0) {
+
+                    // 2. Joker Exchanges: Hard NEVER misses & chains multiple swaps; Normal grabs 1; Easy occasionally misses
+                    const maxSwaps = (diff === 'hard') ? 8 : (diff === 'normal' ? 1 : ((this.turnNumber % 2 === 0) ? 1 : 0));
+                    for (let k = 0; k < maxSwaps; k++) {
+                        const swaps = getLegalJokerSwaps(cur.hand, this.players);
+                        if (swaps.length === 0) break;
                         this.swapJoker(cur.seat, swaps[0].targetSeat, swaps[0].meldIndex, swaps[0].naturalTileUid);
-                        // Re-check win after acquiring Joker!
                         const winAfterSwap = checkMahjong(cur.hand, cur.exposed);
                         if (winAfterSwap) {
                             this.declareSelfMahjong(cur.seat);
                             return true;
                         }
                     }
-                    // Check beneficial Blank exchange (if bot holds a Blank and a useful tile is in discards)
-                    const blankInHand = cur.hand.find(t => t.code === 'BL');
-                    if (blankInHand && this.discards.length > 0) {
-                        const topBefore = evaluateBestHands(cur.hand, cur.exposed, 1)[0];
-                        if (topBefore && topBefore.neededCodes && topBefore.neededCodes.length > 0) {
-                            const needSet = new Set(topBefore.neededCodes);
-                            const matchIdx = this.discards.findIndex(d => d.tile && d.tile.code !== 'BL' && d.tile.code !== 'JK' && needSet.has(d.tile.code));
-                            if (matchIdx !== -1) {
-                                this.swapBlank(cur.seat, matchIdx, blankInHand.uid);
-                                const winAfterBlank = checkMahjong(cur.hand, cur.exposed);
-                                if (winAfterBlank) {
-                                    this.declareSelfMahjong(cur.seat);
-                                    return true;
-                                }
-                            }
+
+                    // 3. Optimal Blank Swap (Hard finds highest-value live discard or instant Mahjong; Normal grabs matching)
+                    const blankChoice = MahjBot.chooseBlankSwap(cur.hand, cur.exposed, this.discards, allExposed, diff);
+                    if (blankChoice) {
+                        this.swapBlank(cur.seat, blankChoice.discardIndex, blankChoice.blankTileUid);
+                        const winAfterBlank = checkMahjong(cur.hand, cur.exposed);
+                        if (winAfterBlank) {
+                            this.declareSelfMahjong(cur.seat);
+                            return true;
                         }
                     }
+
+                    // 4. Discard selection
                     const discardUid = MahjBot.chooseDiscard(
                         cur.hand,
                         cur.exposed,
                         this.discards,
-                        this.players.map(p => p.exposed)
+                        this.players.map(p => p.exposed),
+                        diff,
+                        cur.seat
                     );
                     this.discardTile(cur.seat, discardUid);
                     return true;
@@ -2125,6 +2440,7 @@
             return {
                 phase: this.phase,
                 assistMode: this.assistMode,
+                botDifficulty: this.botDifficulty,
                 blankCount: this.blankCount,
                 roundNumber: this.roundNumber,
                 seatCount: this.seatCount,

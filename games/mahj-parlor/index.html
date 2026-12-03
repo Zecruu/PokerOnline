@@ -59,6 +59,14 @@
               <span>Fill empty seats with Fair AI Bots</span>
             </label>
             <div class="select-row">
+              <label for="createBotDiffSelect">Bot Level</label>
+              <select id="createBotDiffSelect">
+                <option value="easy">Easy (Casual)</option>
+                <option value="normal" selected>Normal (Club)</option>
+                <option value="hard">Hard (Fair Master)</option>
+              </select>
+            </div>
+            <div class="select-row">
               <label for="createAssistModeSelect">Mode</label>
               <select id="createAssistModeSelect">
                 <option value="beginner" selected>Beginner (Guided Help)</option>
@@ -111,6 +119,14 @@
               <button class="seg-btn" data-seats="2">2P</button>
               <button class="seg-btn" data-seats="3">3P</button>
               <button class="seg-btn active" data-seats="4">4P</button>
+            </div>
+            <div class="select-row">
+              <label for="soloBotDiffSelect">Bot Level</label>
+              <select id="soloBotDiffSelect">
+                <option value="easy">Easy (Casual)</option>
+                <option value="normal" selected>Normal (Club)</option>
+                <option value="hard">Hard (Fair Master)</option>
+              </select>
             </div>
             <div class="select-row">
               <label for="soloAssistModeSelect">Mode</label>
@@ -180,8 +196,28 @@
 
       <div id="lobbySeats" class="lobby-seats"></div>
 
+      <!-- Lobby-Wide Equipped Tile Set Preview (visible to everyone in the lobby!) -->
+      <div id="lobbyThemeBanner" class="lobby-theme-banner">
+        <div>
+          <span class="lobby-theme-kicker">EQUIPPED FOR ENTIRE LOBBY</span>
+          <strong id="lobbyThemeName">Classic Porcelain</strong>
+        </div>
+        <div id="lobbyThemePreview" class="lobby-theme-preview"></div>
+      </div>
+
       <div id="hostSettingsPanel" class="host-settings hidden">
         <h3>Table Settings (Host)</h3>
+        <div class="setting-row">
+          <span>Lobby Tile Set</span>
+          <select id="lobbyTileThemeSelect">
+            <option value="porcelain">Classic Porcelain (Default)</option>
+            <option value="miami">Miami Art Deco</option>
+            <option value="christmas">Christmas Parlor</option>
+            <option value="medieval">Medieval Heraldry</option>
+            <option value="blossom">Parlor Blossom</option>
+            <option value="jade">Midnight Jade</option>
+          </select>
+        </div>
         <div class="setting-row">
           <span>Table Size</span>
           <div class="seat-picker" id="lobbySeatPicker">
@@ -196,6 +232,14 @@
             <input type="checkbox" id="lobbyFillBots">
             <span>Fill empty seats with AI Bots</span>
           </label>
+        </div>
+        <div class="setting-row">
+          <span>Bot Level</span>
+          <select id="lobbyBotDiffSelect">
+            <option value="easy">Easy (Casual)</option>
+            <option value="normal">Normal (Club)</option>
+            <option value="hard">Hard (Fair Master)</option>
+          </select>
         </div>
         <div class="setting-row">
           <span>Mode</span>
@@ -401,8 +445,9 @@
       </div>
       <div class="modal-body" id="roundOverBody"></div>
       <div class="modal-footer">
+        <button id="btnInspectTable" class="secondary-btn">Inspect Table</button>
         <button id="btnVerifyRoundFairness" class="secondary-btn">Verify Shuffle Proof</button>
-        <button id="btnNextRound" class="primary-btn">Deal Next Hand</button>
+        <button id="btnNextRound" class="primary-btn">Play New Hand</button>
       </div>
     </div>
   </div>

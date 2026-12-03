@@ -14,6 +14,7 @@
             this.playerToken = this.loadOrCreatePlayerToken();
             this.roomCode = null;
             this.hostToken = null;
+            this.lastSyncedLobbyTheme = null;
             this.lobbyState = null;
 
             // Solo local game instance
@@ -29,6 +30,7 @@
 
             // UI state
             this.themeId = localStorage.getItem('mahj_theme') || 'porcelain';
+            this.lastSyncedLobbyTheme = null;
             this.sortMode = 'suit'; // 'suit' | 'rank' | 'custom'
             this.customOrder = [];  // array of tile uids when manually arranged via drag-and-drop
             this.dragState = null;  // active pointer drag-and-drop state
@@ -262,6 +264,12 @@
             document.getElementById('lobbyAssistModeSelect').addEventListener('change', e => {
                 this.emitLobbySetting({ assistMode: e.target.value });
             });
+            document.getElementById('lobbyBotDiffSelect').addEventListener('change', e => {
+                this.emitLobbySetting({ botDifficulty: e.target.value });
+            });
+            document.getElementById('lobbyTileThemeSelect').addEventListener('change', e => {
+                this.emitLobbySetting({ tileTheme: e.target.value });
+            });
             document.getElementById('lobbyBlanksSelect').addEventListener('change', e => {
                 this.emitLobbySetting({ blankCount: Number(e.target.value) });
             });
@@ -314,6 +322,7 @@
             document.getElementById('btnDiscardSelected').addEventListener('click', () => this.discardSelectedTile());
             document.getElementById('btnDeclareMahjong').addEventListener('click', () => this.declareMahjong());
             document.getElementById('btnJokerSwap').addEventListener('click', () => this.performFirstJokerSwap());
+            document.getElementById('btnInspectTable').addEventListener('click', () => this.closeModal('roundOverModal'));
             document.getElementById('btnNextRound').addEventListener('click', () => this.requestNextRound());
 
             // Emotes
@@ -412,6 +421,7 @@
                 }
                 this.saveLastSession(lobby.code);
                 this.lobbyState = lobby;
+                this.syncLobbyTileTheme(lobby.settings && lobby.settings.tileTheme, false);
                 this.renderLobby();
                 this.showScreen('lobbyScreen');
                 if (lobby.reconnected) {
@@ -422,6 +432,7 @@
             this.socket.on('mahj:lobbyUpdate', (lobby) => {
                 this.lobbyState = lobby;
                 this.hostToken = lobby.hostToken || lobby.hostId;
+                this.syncLobbyTileTheme(lobby.settings && lobby.settings.tileTheme, true);
                 this.renderLobby();
             });
 
@@ -434,6 +445,9 @@
                     localStorage.setItem('mahj_player_token', payload.myToken);
                 }
                 this.saveLastSession(payload.roomCode);
+                if (payload.settings && payload.settings.tileTheme && !this.lastSyncedLobbyTheme) {
+                    this.syncLobbyTileTheme(payload.settings.tileTheme, false);
+                }
                 this.claimTimeoutMs = typeof payload.claimTimeoutMs === 'number' ? payload.claimTimeoutMs : 30000;
                 this.holdDurationMs = typeof payload.holdDurationMs === 'number' ? payload.holdDurationMs : 30000;
                 this.onStateReceived(payload.state);
@@ -446,9 +460,20 @@
             return this.socket;
         }
 
+        syncLobbyTileTheme(lobbyThemeId, announce) {
+            if (!lobbyThemeId || !T.TILE_THEMES[lobbyThemeId]) return;
+            if (this.lastSyncedLobbyTheme === lobbyThemeId) return;
+            this.lastSyncedLobbyTheme = lobbyThemeId;
+            this.applyTheme(lobbyThemeId);
+            if (announce) {
+                this.showToast(`Lobby Tile Set equipped: ${T.TILE_THEMES[lobbyThemeId].name}`);
+            }
+        }
+
         createOnlineRoom() {
             const sock = this.ensureSocket();
             if (!sock) return;
+            this.lastSyncedLobbyTheme = null;
             sock.emit('mahj:createRoom', {
                 playerName: this.getPlayerName(),
                 playerToken: this.playerToken,
@@ -457,7 +482,9 @@
                 charlestonMode: 'full',
                 holdTimerMode: document.getElementById('createHoldTimerSelect').value,
                 assistMode: document.getElementById('createAssistModeSelect').value,
+                botDifficulty: document.getElementById('createBotDiffSelect').value,
                 blankCount: Number(document.getElementById('createBlanksSelect').value) || 0,
+                tileTheme: this.themeId,
                 isPublic: false
             });
         }
@@ -490,10 +517,12 @@
         quickMatchOnline() {
             const sock = this.ensureSocket();
             if (!sock) return;
+            this.lastSyncedLobbyTheme = null;
             sock.emit('mahj:quickMatch', {
                 playerName: this.getPlayerName(),
                 playerToken: this.playerToken,
-                targetSeats: this.quickSeats
+                targetSeats: this.quickSeats,
+                tileTheme: this.themeId
             });
         }
 
@@ -530,6 +559,18 @@
             const target = lobby.settings.targetSeats;
             const humans = lobby.players.length;
             const fillBots = lobby.settings.fillWithBots;
+            const lobbyTheme = T.TILE_THEMES[lobby.settings.tileTheme] || T.TILE_THEMES.porcelain;
+
+            // Update Lobby-Wide Equipped Tile Set Banner (visible to everyone in the lobby!)
+            const nameEl = document.getElementById('lobbyThemeName');
+            const prevEl = document.getElementById('lobbyThemePreview');
+            if (nameEl) nameEl.textContent = lobbyTheme.name;
+            if (prevEl) {
+                prevEl.style.background = lobbyTheme.tableBg;
+                prevEl.innerHTML = ['1D', '1B', 'FL', 'JK'].map(c =>
+                    `<div class="theme-preview-tile">${T.renderTileSVG(c, lobbyTheme.id)}</div>`
+                ).join('') + `<div class="theme-preview-tile">${T.renderTileBackSVG(lobbyTheme.id)}</div>`;
+            }
 
             document.getElementById('lobbySubtitle').textContent = fillBots
                 ? `${humans} human player(s) seated • Empty seats will be filled with Fair AI Bots`
@@ -574,6 +615,8 @@
                 document.getElementById('lobbyCharlestonSelect').value = lobby.settings.charlestonMode;
                 document.getElementById('lobbyHoldTimerSelect').value = lobby.settings.holdTimerMode || '30s';
                 document.getElementById('lobbyAssistModeSelect').value = lobby.settings.assistMode || 'beginner';
+                document.getElementById('lobbyBotDiffSelect').value = lobby.settings.botDifficulty || 'normal';
+                document.getElementById('lobbyTileThemeSelect').value = lobby.settings.tileTheme || 'porcelain';
                 document.getElementById('lobbyBlanksSelect').value = String(lobby.settings.blankCount || 0);
             }
 
@@ -602,6 +645,7 @@
             const charlestonMode = document.getElementById('soloCharlestonSelect').value;
             const holdTimerMode = document.getElementById('soloHoldTimerSelect').value;
             const assistMode = document.getElementById('soloAssistModeSelect').value;
+            const botDifficulty = document.getElementById('soloBotDiffSelect').value;
             const blankCount = Number(document.getElementById('soloBlanksSelect').value) || 0;
             this.holdDurationMs = holdTimerMode === 'off' ? 0 : 30000;
             this.claimTimeoutMs = holdTimerMode === 'off' ? 0 : (holdTimerMode === '12s' ? 12000 : 30000);
@@ -614,7 +658,7 @@
                 });
             }
 
-            this.soloGame = new E.MahjGame({ players, charlestonMode, holdTimerMode, assistMode, blankCount, roundNumber: 1 });
+            this.soloGame = new E.MahjGame({ players, charlestonMode, holdTimerMode, assistMode, botDifficulty, blankCount, roundNumber: 1 });
             T.audio.playShuffle();
             this.syncSoloView();
         }
@@ -689,6 +733,7 @@
             this.mode = null;
             this.roomCode = null;
             this.hostToken = null;
+            this.lastSyncedLobbyTheme = null;
             this.selectedUids = [];
             this.blindCount = 0;
             this.pinnedPatternId = null;
@@ -939,6 +984,7 @@
                     charlestonMode: prev.charlestonMode,
                     holdTimerMode: prev.holdTimerMode,
                     assistMode: prev.assistMode,
+                    botDifficulty: prev.botDifficulty,
                     blankCount: prev.blankCount,
                     roundNumber: prev.roundNumber + 1,
                     dealerSeat: (prev.dealerSeat + 1) % prev.seatCount,
@@ -961,8 +1007,10 @@
             document.getElementById('hudRoomChip').textContent = this.mode === 'online' ? `TABLE ${this.roomCode}` : `SOLO ${st.seatCount}P`;
             const modeChip = document.getElementById('hudModeChip');
             if (modeChip) {
+                const hasBots = st.players.some(p => p.isBot);
+                const botTag = hasBots && st.botDifficulty ? ` • ${st.botDifficulty.toUpperCase()} AI` : '';
                 const blankSuffix = st.blankCount ? ` • ${st.blankCount} BLKS` : '';
-                modeChip.textContent = (isPro ? 'PRO' : 'BEGINNER') + blankSuffix;
+                modeChip.textContent = (isPro ? 'PRO' : 'BEGINNER') + botTag + blankSuffix;
             }
             document.getElementById('hudRound').textContent = st.roundNumber;
             document.getElementById('hudWall').textContent = st.wallRemaining;
@@ -1020,17 +1068,31 @@
                 const isActive = (st.phase === 'play_draw' || st.phase === 'play_discard') && st.currentTurn === p.seat;
                 if (isActive) el.classList.add('active-turn');
 
-                const isDisconnected = !p.isBot && p.connected === false;
-                const statusText = isDisconnected
-                    ? 'Disconnected'
-                    : (st.phase === 'charleston'
-                        ? (p.hasSubmittedCharleston ? 'Passed ✓' : 'Choosing...')
-                        : (isActive ? 'Thinking...' : `${p.handCount} tiles`));
+                const isWinnerSeat = st.phase === 'round_over' && st.winner && st.winner.seat === p.seat;
+                el.classList.toggle('winner-seat', !!isWinnerSeat);
 
-                const backsCount = Math.min(p.handCount, 14);
-                const backsHtml = Array.from({ length: backsCount }, () =>
-                    `<div class="mini-back">${T.renderTileBackSVG(this.themeId)}</div>`
-                ).join('');
+                const isDisconnected = !p.isBot && p.connected === false;
+                const statusText = isWinnerSeat
+                    ? '🏆 MAHJONG!'
+                    : (isDisconnected
+                        ? 'Disconnected'
+                        : (st.phase === 'charleston'
+                            ? (p.hasSubmittedCharleston ? 'Passed ✓' : 'Choosing...')
+                            : (isActive ? 'Thinking...' : `${p.handCount} tiles`)));
+
+                // During play show porcelain tile backs; on Round Over reveal actual face-up tiles right on the table!
+                let rackPreviewHtml = '';
+                if (st.phase === 'round_over' && Array.isArray(p.hand)) {
+                    const revealedSorted = E.sortTiles(p.hand, 'suit');
+                    rackPreviewHtml = `<div class="opp-exposed">${revealedSorted.map(t =>
+                        `<div class="tile-card xs">${T.renderTileSVG(t, this.themeId)}</div>`
+                    ).join('')}</div>`;
+                } else {
+                    const backsCount = Math.min(p.handCount, 14);
+                    rackPreviewHtml = `<div class="opp-backs">${Array.from({ length: backsCount }, () =>
+                        `<div class="mini-back">${T.renderTileBackSVG(this.themeId)}</div>`
+                    ).join('')}</div>`;
+                }
 
                 const isPro = st.assistMode === 'pro';
                 const isMyDiscard = st.phase === 'play_discard' && st.currentTurn === st.viewerSeat;
@@ -1058,7 +1120,7 @@
                             : `<span class="opp-status">${statusText}</span>`}
                         ${showSubBot ? `<button class="tiny-btn" data-sub-bot="${p.seat}" title="Let a fair bot cover until they rejoin">Sub Bot</button>` : ''}
                     </div>
-                    <div class="opp-backs">${backsHtml}</div>
+                    ${rackPreviewHtml}
                     ${exposedHtml ? `<div class="opp-exposed">${exposedHtml}</div>` : ''}
                 `;
 
@@ -1385,19 +1447,23 @@
             }
 
             if (st.phase === 'round_over') {
+                const canStartNext = (this.mode === 'solo') || this.isHost();
                 phasePill.textContent = st.wallGame ? 'WALL GAME' : 'MAHJONG!';
                 turnInd.textContent = st.winner ? `${st.winner.name} won the hand!` : 'Draw — Wall exhausted';
                 banner.classList.remove('hidden');
                 banner.innerHTML = `
                     <div class="action-info">
-                        <h4>${st.winner ? `🏆 ${this.esc(st.winner.name)} won!` : 'Wall Game (Draw)'}</h4>
-                        <p>Click View Results to see revealed hands &amp; verify the shuffle proof.</p>
+                        <h4>${st.winner ? `🏆 ${this.esc(st.winner.name)} won with ${this.esc(st.winner.win.section)}!` : 'Wall Game (Draw)'}</h4>
+                        <p>Inspect the table &amp; revealed hands below — only you can start a new hand.</p>
                     </div>
                     <div class="action-btns">
-                        <button class="gold-btn" style="padding:7px 14px" id="btnReopenSummary">View Results</button>
+                        <button class="gold-btn" style="padding:7px 14px" id="btnReopenSummary">View Winning Line</button>
+                        ${canStartNext ? '<button class="primary-btn tiny" id="btnBannerNewHand">Play New Hand</button>' : ''}
                     </div>
                 `;
                 document.getElementById('btnReopenSummary').onclick = () => this.openRoundOverModal();
+                const bn = document.getElementById('btnBannerNewHand');
+                if (bn) bn.onclick = () => this.requestNextRound();
             }
         }
 
@@ -2027,13 +2093,29 @@
             let html = '';
 
             if (st.winner && st.winner.win) {
+                const winPlayer = st.players[st.winner.seat];
                 const segs = st.winner.win.display.map(seg => `<span class="seg-${seg.color}">${seg.text}</span>`).join(' ');
-                html += `<div class="card-line-row pinned">
-                    <div>
-                        <div class="card-line-pattern">${segs}</div>
-                        <div class="card-line-note">${this.esc(st.winner.win.note)}</div>
+                const winTiles = [];
+                if (winPlayer) {
+                    for (const m of (winPlayer.exposed || [])) {
+                        for (const t of m.tiles) winTiles.push(t);
+                    }
+                    for (const t of E.sortTiles(winPlayer.hand || [], 'suit')) {
+                        winTiles.push(t);
+                    }
+                }
+                html += `<div class="winner-hand-showcase">
+                    <h4>🏆 ${this.esc(st.winner.name)}'s Winning Line &amp; Tiles</h4>
+                    <div class="card-line-row pinned">
+                        <div>
+                            <div class="card-line-pattern">${segs}</div>
+                            <div class="card-line-note">${this.esc(st.winner.win.note)}</div>
+                        </div>
+                        <span class="pts-badge">${st.winner.win.effectivePts} base</span>
                     </div>
-                    <span class="pts-badge">${st.winner.win.effectivePts} base</span>
+                    <div class="winner-tiles-row">
+                        ${winTiles.map(t => `<div class="tile-card sm">${T.renderTileSVG(t, this.themeId)}</div>`).join('')}
+                    </div>
                 </div>`;
             }
 
