@@ -17,7 +17,7 @@ const HOLD_TIMER_MS = 30000;
 const FAST_CLAIM_MS = 12000;
 const BOT_STEP_DELAY_MS = 700;
 const EMPTY_ROOM_TTL_MS = 15 * 60 * 1000; // Keep disconnected rooms alive 15 minutes so host & players can rejoin!
-const VALID_THEMES = ['porcelain', 'miami', 'christmas', 'medieval', 'blossom', 'jade'];
+const VALID_THEMES = ['porcelain', 'miami', 'christmas', 'medieval', 'blossom', 'jade', 'safari', 'zebra', 'rainbow', 'pastelrainbow'];
 
 function getClaimTimeoutMs(mode, isHeld) {
     if (mode === 'off') return 0; // 0 = No timer (unlimited)

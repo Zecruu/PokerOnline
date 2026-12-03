@@ -152,8 +152,103 @@
             jokerBg: '#fcf3d9',
             jokerAccent: '#a87012',
             tableBg: 'radial-gradient(ellipse at 50% 42%, #1d3633 0%, #112220 68%, #091312 100%)'
+        },
+        safari: {
+            id: 'safari',
+            name: 'Safari Leopard',
+            tagline: 'Animal Print • Golden leopard rosettes & savanna paw',
+            motif: 'safari',
+            face: '#fcf6ea',
+            faceShadow: '#e4d3b3',
+            border: '#c29349',
+            back: '#c88c2b',
+            backAccent: '#3d2410',
+            dot: '#1e5388',
+            dotAlt: '#b85c14',
+            bam: '#1e7544',
+            bamAlt: '#8c5319',
+            crak: '#b53124',
+            crakSub: '#3d2410',
+            wind: '#3b2412',
+            soap: '#1e5388',
+            flower: '#c45b1a',
+            jokerBg: '#fff3d6',
+            jokerAccent: '#9e620d',
+            tableBg: 'radial-gradient(ellipse at 50% 42%, #593b21 0%, #3a2413 62%, #1f1309 100%)'
+        },
+        zebra: {
+            id: 'zebra',
+            name: 'Zebra Luxe',
+            tagline: 'Animal Print • Bold monochrome stripes & jewel pops',
+            motif: 'zebra',
+            face: '#ffffff',
+            faceShadow: '#e2e5ea',
+            border: '#27272a',
+            back: '#18181b',
+            backAccent: '#f5f5f4',
+            dot: '#1d4ed8',
+            dotAlt: '#db2777',
+            bam: '#059669',
+            bamAlt: '#18181b',
+            crak: '#dc2626',
+            crakSub: '#18181b',
+            wind: '#18181b',
+            soap: '#1d4ed8',
+            flower: '#db2777',
+            jokerBg: '#fefce8',
+            jokerAccent: '#ca8a04',
+            tableBg: 'radial-gradient(ellipse at 50% 42%, #2b303a 0%, #191c24 65%, #0d0f14 100%)'
+        },
+        rainbow: {
+            id: 'rainbow',
+            name: 'Prism Rainbow',
+            tagline: 'Rainbow • Vibrant full-spectrum prism & shooting star',
+            motif: 'rainbow',
+            face: '#ffffff',
+            faceShadow: '#e3e8f5',
+            border: '#a78bfa',
+            back: '#4f46e5',
+            backAccent: '#fde047',
+            dot: '#2563eb',
+            dotAlt: '#ec4899',
+            bam: '#16a34a',
+            bamAlt: '#0891b2',
+            crak: '#e11d48',
+            crakSub: '#7c3aed',
+            wind: '#4338ca',
+            soap: '#2563eb',
+            flower: '#d946ef',
+            jokerBg: '#faf5ff',
+            jokerAccent: '#d97706',
+            tableBg: 'radial-gradient(ellipse at 50% 40%, #3730a3 0%, #251d6e 58%, #15103d 100%)'
+        },
+        pastelrainbow: {
+            id: 'pastelrainbow',
+            name: 'Pastel Rainbow',
+            tagline: 'Rainbow • Soft sherbet spectrum, butterfly & clouds',
+            motif: 'pastelrainbow',
+            face: '#fffdf9',
+            faceShadow: '#f0e7f8',
+            border: '#d8b4fe',
+            back: '#8b5cf6',
+            backAccent: '#fef08a',
+            dot: '#3b82f6',
+            dotAlt: '#f472b6',
+            bam: '#10b981',
+            bamAlt: '#38bdf8',
+            crak: '#ec4899',
+            crakSub: '#8b5cf6',
+            wind: '#6366f1',
+            soap: '#3b82f6',
+            flower: '#f472b6',
+            jokerBg: '#fff7fb',
+            jokerAccent: '#d97706',
+            tableBg: 'radial-gradient(ellipse at 50% 40%, #5b4c8c 0%, #3d3266 60%, #231c42 100%)'
         }
     };
+
+    const RAINBOW_COLORS = ['#ef4444', '#f97316', '#eab308', '#22c55e', '#3b82f6', '#8b5cf6', '#ec4899', '#06b6d4', '#f59e0b'];
+    const PASTEL_COLORS = ['#f472b6', '#fb923c', '#facc15', '#34d399', '#60a5fa', '#a78bfa', '#f9a8d4', '#38bdf8', '#c084fc'];
 
     const CHINESE_NUMS = ['', '一', '二', '三', '四', '五', '六', '七', '八', '九'];
     const WIND_INFO = {
@@ -206,11 +301,84 @@
                 <circle cx="56.5" cy="61" r="1.3" fill="${theme.jokerAccent}" opacity="0.65"/>
             `;
         }
+        if (theme.motif === 'safari') {
+            // Subtle leopard rosettes in the 4 inner corners
+            return `
+                <g opacity="0.34">
+                    <circle cx="8" cy="26" r="2.6" fill="#d99636" stroke="#3d2410" stroke-width="1.2" stroke-dasharray="3 1.5"/>
+                    <circle cx="56" cy="26" r="2.6" fill="#d99636" stroke="#3d2410" stroke-width="1.2" stroke-dasharray="3 1.5"/>
+                    <circle cx="8" cy="60" r="2.6" fill="#d99636" stroke="#3d2410" stroke-width="1.2" stroke-dasharray="3 1.5"/>
+                    <circle cx="56" cy="60" r="2.6" fill="#d99636" stroke="#3d2410" stroke-width="1.2" stroke-dasharray="3 1.5"/>
+                </g>
+            `;
+        }
+        if (theme.motif === 'zebra') {
+            // Sleek monochrome zebra side accents
+            return `
+                <g stroke="#18181b" stroke-width="1.7" stroke-linecap="round" opacity="0.22">
+                    <path d="M3,26 Q7,28 3,31 M3,36 Q8,39 3,42 M3,49 Q7,52 3,55"/>
+                    <path d="M61,26 Q57,28 61,31 M61,36 Q56,39 61,42 M61,49 Q57,52 61,55"/>
+                </g>
+            `;
+        }
+        if (theme.motif === 'rainbow' || theme.motif === 'pastelrainbow') {
+            // Shimmering 6-band spectrum stripe along inner top edge
+            const cols = theme.motif === 'rainbow'
+                ? ['#ef4444', '#f97316', '#eab308', '#22c55e', '#3b82f6', '#a855f7']
+                : ['#f9a8d4', '#fdba74', '#fde68a', '#86efac', '#93c5fd', '#c4b5fd'];
+            return cols.map((c, i) =>
+                `<rect x="${4 + i * 9.33}" y="21.5" width="9.33" height="2.4" fill="${c}" opacity="0.88"/>`
+            ).join('');
+        }
         return '';
     }
 
-    // ─── DOTS (Theme-Aware: Classic Lotus, Miami Sunburst, Christmas Ornaments, Medieval Shields) ───
-    function drawDot(x, y, r, color, altColor, isOrnate, theme) {
+    // ─── DOTS (Theme-Aware across all 10 Designer Sets) ───
+    function drawDot(x, y, r, color, altColor, isOrnate, theme, idx) {
+        if (theme.motif === 'safari') {
+            if (isOrnate && r > 9) {
+                return `
+                    <circle cx="${x}" cy="${y}" r="${r}" fill="#e2a84b" opacity="0.28"/>
+                    <circle cx="${x}" cy="${y}" r="${r}" fill="none" stroke="#3d2410" stroke-width="2.4" stroke-dasharray="6 2.5"/>
+                    <circle cx="${x}" cy="${y}" r="${r * 0.62}" fill="#c88c2b" stroke="#3d2410" stroke-width="1.5" stroke-dasharray="4 2"/>
+                    <circle cx="${x}" cy="${y}" r="${r * 0.28}" fill="${color}"/>
+                `;
+            }
+            return `
+                <circle cx="${x}" cy="${y}" r="${r}" fill="#d99636" stroke="#3d2410" stroke-width="1.6" stroke-dasharray="4.5 1.8"/>
+                <circle cx="${x}" cy="${y}" r="${r * 0.48}" fill="${color}"/>
+            `;
+        }
+        if (theme.motif === 'zebra') {
+            if (isOrnate && r > 9) {
+                return `
+                    <circle cx="${x}" cy="${y}" r="${r}" fill="#ffffff" stroke="#18181b" stroke-width="2.4"/>
+                    <path d="M${x - 9},${y - 4} Q${x},${y - 8} ${x + 9},${y - 4} M${x - 10},${y + 1} Q${x},${y - 2} ${x + 10},${y + 1} M${x - 8},${y + 6} Q${x},${y + 3} ${x + 8},${y + 6}" fill="none" stroke="#18181b" stroke-width="2.2" stroke-linecap="round"/>
+                    <circle cx="${x}" cy="${y}" r="4" fill="${altColor}"/>
+                `;
+            }
+            return `
+                <circle cx="${x}" cy="${y}" r="${r}" fill="${color}" stroke="#18181b" stroke-width="1.4"/>
+                <path d="M${x - r * 0.65},${y - 1} Q${x},${y - r * 0.45} ${x + r * 0.65},${y - 1} M${x - r * 0.55},${y + 2} Q${x},${y + r * 0.25} ${x + r * 0.55},${y + 2}" fill="none" stroke="#fff" stroke-width="1.2" stroke-linecap="round"/>
+            `;
+        }
+        if (theme.motif === 'rainbow' || theme.motif === 'pastelrainbow') {
+            const palette = theme.motif === 'rainbow' ? RAINBOW_COLORS : PASTEL_COLORS;
+            if (isOrnate && r > 9) {
+                return `
+                    <circle cx="${x}" cy="${y}" r="${r}" fill="${palette[4]}" opacity="0.22"/>
+                    <circle cx="${x}" cy="${y}" r="${r}" fill="none" stroke="${palette[0]}" stroke-width="2.4"/>
+                    <circle cx="${x}" cy="${y}" r="${r * 0.72}" fill="none" stroke="${palette[2]}" stroke-width="2.2"/>
+                    <circle cx="${x}" cy="${y}" r="${r * 0.45}" fill="none" stroke="${palette[3]}" stroke-width="2.1"/>
+                    <circle cx="${x}" cy="${y}" r="${r * 0.22}" fill="${palette[5]}"/>
+                `;
+            }
+            const c = palette[(idx || 0) % palette.length];
+            return `
+                <circle cx="${x}" cy="${y}" r="${r}" fill="${c}"/>
+                <circle cx="${x - r * 0.24}" cy="${y - r * 0.24}" r="${r * 0.25}" fill="#fff" opacity="0.78"/>
+            `;
+        }
         if (theme.motif === 'christmas') {
             if (isOrnate && r > 9) {
                 // Large Christmas ornament with gold crown & snowflake
@@ -324,6 +492,56 @@
                     </g>
                 `;
             }
+            if (theme.motif === 'safari') {
+                // Leopard Paw Print Emblem for 1 Bam!
+                return `
+                    <g transform="translate(32,46)">
+                        <circle cx="0" cy="0" r="14" fill="#d99636" opacity="0.22"/>
+                        <ellipse cx="0" cy="5" rx="7.5" ry="6" fill="#3d2410"/>
+                        <ellipse cx="-8.5" cy="-2.5" rx="3" ry="4" transform="rotate(-18 -8.5 -2.5)" fill="${theme.bam}"/>
+                        <ellipse cx="-3" cy="-7" rx="3" ry="4.2" transform="rotate(-6 -3 -7)" fill="#3d2410"/>
+                        <ellipse cx="3" cy="-7" rx="3" ry="4.2" transform="rotate(6 3 -7)" fill="#3d2410"/>
+                        <ellipse cx="8.5" cy="-2.5" rx="3" ry="4" transform="rotate(18 8.5 -2.5)" fill="${theme.bam}"/>
+                    </g>
+                `;
+            }
+            if (theme.motif === 'zebra') {
+                // Stylized Zebra Crest for 1 Bam!
+                return `
+                    <g transform="translate(32,46)">
+                        <circle cx="0" cy="0" r="14" fill="#18181b"/>
+                        <path d="M-11,-5 Q0,-9 11,-5 M-12,0 Q0,-4 12,0 M-11,5 Q0,1 11,5 M-8,9 Q0,6 8,9" fill="none" stroke="#ffffff" stroke-width="2.5" stroke-linecap="round"/>
+                        <polygon points="0,-10 3.5,-2 0,2 -3.5,-2" fill="${theme.bam}"/>
+                    </g>
+                `;
+            }
+            if (theme.motif === 'rainbow') {
+                // Rainbow Bird of Paradise for 1 Bam!
+                return `
+                    <g transform="translate(32,46)">
+                        <path d="M-12,10 Q-4,2 4,8" stroke="#ef4444" stroke-width="3" fill="none" stroke-linecap="round"/>
+                        <path d="M-12,6 Q-3,-1 6,5" stroke="#f59e0b" stroke-width="3" fill="none" stroke-linecap="round"/>
+                        <path d="M-11,2 Q-2,-4 8,2" stroke="#22c55e" stroke-width="3" fill="none" stroke-linecap="round"/>
+                        <path d="M-9,-2 Q0,-7 9,-1" stroke="#3b82f6" stroke-width="3" fill="none" stroke-linecap="round"/>
+                        <circle cx="4" cy="-6" r="5" fill="#8b5cf6"/>
+                        <path d="M8,-7 L14,-8 L9,-4 Z" fill="#f59e0b"/>
+                        <circle cx="5.5" cy="-7" r="1.2" fill="#fff"/>
+                    </g>
+                `;
+            }
+            if (theme.motif === 'pastelrainbow') {
+                // Dreamy Pastel Rainbow Butterfly for 1 Bam!
+                return `
+                    <g transform="translate(32,46)">
+                        <ellipse cx="-7" cy="-4" rx="7.5" ry="6" fill="#f9a8d4"/>
+                        <ellipse cx="7" cy="-4" rx="7.5" ry="6" fill="#93c5fd"/>
+                        <ellipse cx="-6" cy="5.5" rx="6" ry="5" fill="#fde68a"/>
+                        <ellipse cx="6" cy="5.5" rx="6" ry="5" fill="#86efac"/>
+                        <rect x="-1.6" y="-8" width="3.2" height="16" rx="1.6" fill="#6366f1"/>
+                        <path d="M-1,-8 Q-4,-13 -6,-12 M1,-8 Q4,-13 6,-12" stroke="#6366f1" stroke-width="1.2" fill="none" stroke-linecap="round"/>
+                    </g>
+                `;
+            }
             return `
                 <g transform="translate(32,45) scale(0.88)">
                     <circle cx="0" cy="0" r="15" fill="${theme.bam}" opacity="0.12"/>
@@ -348,7 +566,9 @@
                 [19, 59, 11, theme.bam], [32, 59, 11, theme.dotAlt], [45, 59, 11, theme.bamAlt]
             ]
         }[n] || [];
-        return rows.map(([x, y, h, c]) => drawBamStick(x, y, h, c)).join('');
+        const isRb = theme.motif === 'rainbow' || theme.motif === 'pastelrainbow';
+        const rbPal = theme.motif === 'rainbow' ? RAINBOW_COLORS : PASTEL_COLORS;
+        return rows.map(([x, y, h, c], idx) => drawBamStick(x, y, h, isRb ? rbPal[idx % rbPal.length] : c)).join('');
     }
 
     // ─── FLOWERS (Theme-Specific: Tropical Palm/Hibiscus, Christmas Holly/Poinsettia, Medieval Tudor Rose) ───
@@ -396,6 +616,52 @@
                     <circle cx="-2.7" cy="4" r="3.4" fill="#fdf6e3"/>
                     <circle cx="-4.3" cy="-1" r="3.4" fill="#fdf6e3"/>
                     <circle cx="0" cy="0.5" r="3.8" fill="${theme.jokerAccent}"/>
+                </g>
+            `;
+        }
+        if (theme.motif === 'safari') {
+            // Golden Leopard Blossom & Paw Center
+            return `
+                <g transform="translate(32,45)">
+                    <circle cx="0" cy="-8.5" r="6.2" fill="#d99636" stroke="#3d2410" stroke-width="1.3"/>
+                    <circle cx="8.5" cy="-2" r="6.2" fill="#e6b05c" stroke="#3d2410" stroke-width="1.3"/>
+                    <circle cx="5.5" cy="7.5" r="6.2" fill="#d99636" stroke="#3d2410" stroke-width="1.3"/>
+                    <circle cx="-5.5" cy="7.5" r="6.2" fill="#e6b05c" stroke="#3d2410" stroke-width="1.3"/>
+                    <circle cx="-8.5" cy="-2" r="6.2" fill="#d99636" stroke="#3d2410" stroke-width="1.3"/>
+                    <circle cx="0" cy="0.5" r="5" fill="#3d2410"/>
+                    <circle cx="0" cy="0.5" r="2.2" fill="#f5d07a"/>
+                </g>
+            `;
+        }
+        if (theme.motif === 'zebra') {
+            // Hot Pink Hibiscus with Monochrome Zebra Center!
+            return `
+                <g transform="translate(32,45)">
+                    <circle cx="0" cy="-8.5" r="6.5" fill="#db2777"/>
+                    <circle cx="8.5" cy="-2" r="6.5" fill="#f43f5e"/>
+                    <circle cx="5.5" cy="7.5" r="6.5" fill="#db2777"/>
+                    <circle cx="-5.5" cy="7.5" r="6.5" fill="#f43f5e"/>
+                    <circle cx="-8.5" cy="-2" r="6.5" fill="#db2777"/>
+                    <circle cx="0" cy="0.5" r="5.2" fill="#18181b"/>
+                    <path d="M-3.5,-1 Q0,-3 3.5,-1 M-3.5,2 Q0,0 3.5,2" stroke="#fff" stroke-width="1.2" fill="none"/>
+                </g>
+            `;
+        }
+        if (theme.motif === 'rainbow' || theme.motif === 'pastelrainbow') {
+            // 6-Petal Rainbow Bloom!
+            const p = theme.motif === 'rainbow'
+                ? ['#ef4444', '#f97316', '#eab308', '#22c55e', '#3b82f6', '#a855f7']
+                : ['#f9a8d4', '#fdba74', '#fde68a', '#86efac', '#93c5fd', '#c4b5fd'];
+            return `
+                <g transform="translate(32,45)">
+                    <circle cx="0" cy="-9" r="5.8" fill="${p[0]}"/>
+                    <circle cx="7.8" cy="-4.5" r="5.8" fill="${p[1]}"/>
+                    <circle cx="7.8" cy="4.5" r="5.8" fill="${p[2]}"/>
+                    <circle cx="0" cy="9" r="5.8" fill="${p[3]}"/>
+                    <circle cx="-7.8" cy="4.5" r="5.8" fill="${p[4]}"/>
+                    <circle cx="-7.8" cy="-4.5" r="5.8" fill="${p[5]}"/>
+                    <circle cx="0" cy="0" r="4.8" fill="#ffffff" stroke="#f59e0b" stroke-width="1.5"/>
+                    <circle cx="0" cy="0" r="2.2" fill="#f59e0b"/>
                 </g>
             `;
         }
@@ -448,6 +714,43 @@
                     <circle cx="-15" cy="-7" r="1.8" fill="${theme.dot}"/>
                     <circle cx="15" cy="-7" r="1.8" fill="${theme.dot}"/>
                     <circle cx="0" cy="4" r="2" fill="#fff"/>
+                </g>
+            `;
+        }
+        if (theme.motif === 'safari') {
+            return `
+                <rect x="5" y="5" width="54" height="76" rx="6" fill="none" stroke="#3d2410" stroke-width="1.4" stroke-dasharray="4 2"/>
+                <g transform="translate(32,44)">
+                    <circle cx="0" cy="0" r="14" fill="#e5a94c" opacity="0.32"/>
+                    <polygon points="0,-14 3.8,-4.5 14,-4 5.8,2.2 8.8,12 0,6.2 -8.8,12 -5.8,2.2 -14,-4 -3.8,-4.5" fill="#c47d16" stroke="#3d2410" stroke-width="1.2"/>
+                    <circle cx="0" cy="1" r="3.4" fill="#3d2410"/>
+                </g>
+            `;
+        }
+        if (theme.motif === 'zebra') {
+            return `
+                <rect x="5" y="5" width="54" height="76" rx="6" fill="none" stroke="#18181b" stroke-width="1.4" stroke-dasharray="5 2.5"/>
+                <g transform="translate(32,44)">
+                    <circle cx="0" cy="0" r="14" fill="#18181b"/>
+                    <path d="M-11,-5 Q0,-9 11,-5 M-11,5 Q0,1 11,5" stroke="#fff" stroke-width="2" fill="none"/>
+                    <polygon points="0,-11 3.2,-3 11.5,-3 4.8,1.8 7.4,10 0,5 -7.4,10 -4.8,1.8 -11.5,-3 -3.2,-3" fill="#eab308"/>
+                </g>
+            `;
+        }
+        if (theme.motif === 'rainbow' || theme.motif === 'pastelrainbow') {
+            const p = theme.motif === 'rainbow'
+                ? ['#ef4444', '#f97316', '#eab308', '#22c55e', '#3b82f6', '#a855f7']
+                : ['#f9a8d4', '#fdba74', '#fde68a', '#86efac', '#93c5fd', '#c4b5fd'];
+            return `
+                <g transform="translate(32,51)">
+                    <path d="M-18,0 A18,18 0 0,1 18,0" fill="none" stroke="${p[0]}" stroke-width="2.6"/>
+                    <path d="M-15.2,0 A15.2,15.2 0 0,1 15.2,0" fill="none" stroke="${p[1]}" stroke-width="2.6"/>
+                    <path d="M-12.4,0 A12.4,12.4 0 0,1 12.4,0" fill="none" stroke="${p[2]}" stroke-width="2.6"/>
+                    <path d="M-9.6,0 A9.6,9.6 0 0,1 9.6,0" fill="none" stroke="${p[3]}" stroke-width="2.6"/>
+                    <path d="M-6.8,0 A6.8,6.8 0 0,1 6.8,0" fill="none" stroke="${p[4]}" stroke-width="2.6"/>
+                    <circle cx="-15" cy="1" r="4.5" fill="#fff" stroke="#cbd5e1" stroke-width="0.9"/>
+                    <circle cx="15" cy="1" r="4.5" fill="#fff" stroke="#cbd5e1" stroke-width="0.9"/>
+                    <polygon points="0,-24 2.2,-18.5 8,-18.5 3.3,-15 5,-9.5 0,-13 -5,-9.5 -3.3,-15 -8,-18.5 -2.2,-18.5" fill="#f59e0b"/>
                 </g>
             `;
         }
@@ -538,8 +841,8 @@
                 topRight = 'DOT';
                 badgeLabel = `${num} DOT`;
                 const pts = DOT_LAYOUTS[num] || [];
-                body = pts.map(([x, y, r, alt]) =>
-                    drawDot(x, y, r, alt ? theme.dotAlt : theme.dot, alt ? theme.dot : theme.dotAlt, num === 1, theme)
+                body = pts.map(([x, y, r, alt], idx) =>
+                    drawDot(x, y, r, alt ? theme.dotAlt : theme.dot, alt ? theme.dot : theme.dotAlt, num === 1, theme, idx)
                 ).join('');
             } else if (suit === 'B') {
                 accentColor = theme.bam;
@@ -600,6 +903,43 @@
                 <path d="M21,31 L43,31 L43,43 Q43,53 32,58 Q21,53 21,43 Z" fill="none" stroke="${theme.backAccent}" stroke-width="1.8"/>
                 <line x1="32" y1="34" x2="32" y2="53" stroke="${theme.backAccent}" stroke-width="1.6"/>
                 <line x1="24" y1="42" x2="40" y2="42" stroke="${theme.backAccent}" stroke-width="1.6"/>
+            `;
+        } else if (theme.motif === 'safari') {
+            // Leopard Rosette Print Tile Back!
+            centerArt = `
+                <g fill="#f0c065" stroke="#3d2410" stroke-width="2.1" stroke-dasharray="7 3">
+                    <circle cx="21" cy="24" r="5.5"/>
+                    <circle cx="43" cy="28" r="5"/>
+                    <circle cx="24" cy="44" r="6"/>
+                    <circle cx="44" cy="48" r="5.5"/>
+                    <circle cx="22" cy="63" r="5"/>
+                    <circle cx="41" cy="65" r="5.5"/>
+                </g>
+            `;
+        } else if (theme.motif === 'zebra') {
+            // High-Fashion Zebra Stripes + Gold Center Diamond!
+            centerArt = `
+                <g stroke="#ffffff" stroke-width="3.6" fill="none" stroke-linecap="round">
+                    <path d="M11,19 Q32,12 53,19"/>
+                    <path d="M11,29 Q32,22 53,29"/>
+                    <path d="M11,39 Q32,32 53,39"/>
+                    <path d="M11,49 Q32,42 53,49"/>
+                    <path d="M11,59 Q32,52 53,59"/>
+                    <path d="M11,69 Q32,62 53,69"/>
+                </g>
+                <polygon points="32,31 42,43 32,55 22,43" fill="#eab308" stroke="#18181b" stroke-width="1.8"/>
+            `;
+        } else if (theme.motif === 'rainbow' || theme.motif === 'pastelrainbow') {
+            // Full Spectrum Stacked Rainbow Stripes + White Star!
+            const cols = theme.motif === 'rainbow'
+                ? ['#ef4444', '#f97316', '#eab308', '#22c55e', '#3b82f6', '#8b5cf6']
+                : ['#f9a8d4', '#fdba74', '#fde68a', '#86efac', '#93c5fd', '#c4b5fd'];
+            const bands = cols.map((c, i) =>
+                `<rect x="8.5" y="${10 + i * 11}" width="47" height="11" fill="${c}"/>`
+            ).join('');
+            centerArt = `
+                ${bands}
+                <polygon points="32,32 34.8,39.5 42.5,39.5 36.2,44.2 38.6,51.5 32,47 25.4,51.5 27.8,44.2 21.5,39.5 29.2,39.5" fill="#ffffff" stroke="#1e1b4b" stroke-width="1.2"/>
             `;
         }
 
