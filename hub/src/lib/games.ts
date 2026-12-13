@@ -16,6 +16,17 @@ export interface Game {
 
 export const GAMES: Game[] = [
   {
+    id: "debt-spin",
+    title: "Debt Spin",
+    description:
+      "UNO meets slot-machine board chaos! Start with $0, spin for cash, free properties, or fines, charge trespassing fees, and don't hit $1,000 Debt!",
+    thumbnail: "/games/debt-spin/thumbnail.svg",
+    href: "/games/debt-spin/index.html",
+    badge: "NEW",
+    badgeColor: "gold",
+    isFree: true,
+  },
+  {
     id: "match-duel",
     title: "Flip Match",
     description:

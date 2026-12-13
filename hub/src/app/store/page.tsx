@@ -6,6 +6,17 @@ import { GameCard } from "@/components/game-card";
 
 const ALL_GAMES = [
   {
+    id: "debt-spin",
+    title: "Debt Spin",
+    description: "UNO meets slot-machine board chaos! Start with $0, spin for cash, free properties, or fines, charge trespassing fees, and don't hit $1,000 Debt!",
+    thumbnail: "/games/debt-spin/thumbnail.svg",
+    href: "/games/debt-spin/index.html",
+    badge: "NEW",
+    badgeColor: "gold" as const,
+    isFree: true,
+    category: "strategy",
+  },
+  {
     id: "match-duel",
     title: "Flip Match",
     description: "Turn-based card matching against your friends! Flip cards, build streaks, and out-remember rivals online (2–6P), Pass & Play, or vs Memory Bot.",

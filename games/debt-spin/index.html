@@ -1,0 +1,310 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <title>Debt Spin — UNO Meets Slot-Machine Board Game</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="bg-orb bg-orb-1" aria-hidden="true"></div>
+  <div class="bg-orb bg-orb-2" aria-hidden="true"></div>
+
+  <!-- ==================== MENU SCREEN ==================== -->
+  <div id="menuScreen" class="screen active">
+    <div class="shell menu-shell">
+      <header class="top-nav">
+        <a href="/" class="hub-back-link">← Zecru Hub</a>
+        <div class="nav-actions">
+          <button id="btnMenuRules" class="pill-btn" type="button">How to Play</button>
+          <button id="btnMenuMute" class="icon-btn" type="button" aria-label="Toggle Sound">🔊</button>
+        </div>
+      </header>
+
+      <section class="hero-card">
+        <div class="hero-reels" aria-hidden="true">
+          <div class="hero-reel">💰</div>
+          <div class="hero-reel">🏠</div>
+          <div class="hero-reel">🚨</div>
+        </div>
+        <h1 class="brand-title">DEBT <span>SPIN</span></h1>
+        <p class="brand-sub">Start with $0. Spin the slot machine. Claim properties, slap rivals with UNO Chaos Cards — hit <strong>$1,000 Debt</strong> and you're OUT!</p>
+
+        <div id="rejoinBanner" class="rejoin-banner hidden">
+          <div class="rejoin-info">
+            <strong>Rejoin Table <span id="rejoinCodeLabel">------</span>?</strong>
+            <span>Your seat, cash, properties, and debt are saved.</span>
+          </div>
+          <div class="rejoin-btns">
+            <button id="btnRejoinLast" class="btn btn-primary btn-sm" type="button">Reconnect</button>
+            <button id="btnDismissRejoin" class="btn btn-ghost btn-sm" type="button">Dismiss</button>
+          </div>
+        </div>
+
+        <div class="name-row">
+          <label for="playerNameInput">Your Name</label>
+          <input id="playerNameInput" type="text" maxlength="16" placeholder="Enter your name" autocomplete="nickname">
+        </div>
+      </section>
+
+      <section class="mode-grid">
+        <!-- Online with Friends -->
+        <article class="glass-card mode-card mode-featured">
+          <div class="mode-badge">ONLINE • 2–4 PLAYERS</div>
+          <h2>Play Online</h2>
+          <p>Create a private room, share the 6-letter code or invite link, and battle friends (or add bots).</p>
+
+          <button id="btnCreateRoom" class="btn btn-primary btn-block" type="button">Create Private Room</button>
+
+          <div class="divider-or"><span>or join a friend's room</span></div>
+
+          <div class="join-row">
+            <input
+              id="joinCodeInput"
+              class="code-input"
+              type="text"
+              maxlength="6"
+              placeholder="ROOM CODE"
+              autocomplete="off"
+              autocapitalize="characters"
+              spellcheck="false"
+              inputmode="text"
+              aria-label="Room Code"
+            >
+            <button id="btnJoinRoom" class="btn btn-secondary btn-join" type="button">Join</button>
+          </div>
+        </article>
+
+        <!-- Solo vs Bots -->
+        <article class="glass-card mode-card">
+          <div class="mode-badge badge-gold">INSTANT • VS AI BOTS</div>
+          <h2>Solo vs Bots</h2>
+          <p>Jump straight onto the board against aggressive bots that spin slots, buy properties, and drop Chaos Cards.</p>
+          <div class="pref-group">
+            <span class="pref-label">Total Players</span>
+            <div class="seg-group" id="soloSeatsPicker">
+              <button class="seg-btn" data-val="2" type="button">2P</button>
+              <button class="seg-btn" data-val="3" type="button">3P</button>
+              <button class="seg-btn active" data-val="4" type="button">4P</button>
+            </div>
+          </div>
+          <button id="btnStartSolo" class="btn btn-gold btn-block" type="button">Play vs Bots</button>
+        </article>
+
+        <!-- Pass & Play -->
+        <article class="glass-card mode-card">
+          <div class="mode-badge badge-purple">SAME DEVICE • 2–4 FRIENDS</div>
+          <h2>Pass &amp; Play</h2>
+          <p>Pass one screen around the room — everyone starts broke at $0 and fights to stay under $1,000 Debt.</p>
+          <div id="passPlayerInputs" class="pass-player-list"></div>
+          <div class="pass-controls">
+            <button id="btnAddPassPlayer" class="btn btn-ghost btn-sm" type="button">+ Friend</button>
+            <button id="btnStartPassPlay" class="btn btn-secondary" type="button">Start Local</button>
+          </div>
+        </article>
+      </section>
+    </div>
+  </div>
+
+  <!-- ==================== ONLINE LOBBY SCREEN ==================== -->
+  <div id="lobbyScreen" class="screen">
+    <div class="shell lobby-shell">
+      <header class="top-nav">
+        <button id="btnLeaveLobby" class="pill-btn" type="button">← Leave Room</button>
+        <div class="nav-actions">
+          <button id="btnLobbyMute" class="icon-btn" type="button" aria-label="Toggle Sound">🔊</button>
+        </div>
+      </header>
+
+      <section class="glass-card lobby-hero">
+        <span class="lobby-kicker">SHARE THIS ROOM CODE</span>
+        <div class="room-code-display" id="lobbyRoomCode">------</div>
+        <div class="share-actions">
+          <button id="btnCopyCode" class="btn btn-secondary btn-sm" type="button">📋 Copy Code</button>
+          <button id="btnCopyLink" class="btn btn-ghost btn-sm" type="button">🔗 Copy Invite Link</button>
+        </div>
+      </section>
+
+      <div class="lobby-grid">
+        <section class="glass-card lobby-panel">
+          <div class="panel-head">
+            <h2>Players</h2>
+            <span id="lobbyPlayerCount" class="count-pill">1 / 4</span>
+          </div>
+          <ul id="lobbyPlayerList" class="player-roster"></ul>
+          <p id="lobbyWaitHint" class="muted-note">Share the code to invite friends (or turn on Fill with Bots).</p>
+        </section>
+
+        <section class="glass-card lobby-panel">
+          <div class="panel-head">
+            <h2>Table Rules</h2>
+            <span id="lobbySettingsNote" class="muted-note">Host controls</span>
+          </div>
+
+          <div class="setting-stack" id="lobbySettingsPanel">
+            <div class="pref-group">
+              <span class="pref-label">Debt Knockout Limit</span>
+              <div class="seg-group" id="lobbyDebtPicker">
+                <button class="seg-btn" data-val="750" type="button">$750 Fast</button>
+                <button class="seg-btn active" data-val="1000" type="button">$1,000 Classic</button>
+                <button class="seg-btn" data-val="1500" type="button">$1,500 Long</button>
+              </div>
+            </div>
+
+            <div class="pref-group">
+              <span class="pref-label">Fill Empty Seats with Bots</span>
+              <div class="seg-group" id="lobbyBotsPicker">
+                <button class="seg-btn active" data-val="0" type="button">Humans Only</button>
+                <button class="seg-btn" data-val="1" type="button">Fill to 4P w/ Bots</button>
+              </div>
+            </div>
+
+            <div class="pref-group">
+              <span class="pref-label">Turn Timer</span>
+              <div class="seg-group" id="lobbyTimerPicker">
+                <button class="seg-btn active" data-val="0" type="button">Off</button>
+                <button class="seg-btn" data-val="20" type="button">20s</button>
+                <button class="seg-btn" data-val="35" type="button">35s</button>
+                <button class="seg-btn" data-val="60" type="button">60s</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="lobby-start-wrap">
+            <button id="btnStartOnline" class="btn btn-primary btn-block" type="button" disabled>
+              Waiting for Players (1/2+)
+            </button>
+            <p id="lobbyGuestNote" class="muted-note hidden">Waiting for host to start…</p>
+          </div>
+        </section>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== GAME SCREEN ==================== -->
+  <div id="gameScreen" class="screen">
+    <div class="game-layout">
+      <header class="game-topbar">
+        <div class="topbar-left">
+          <button id="btnExitGame" class="pill-btn" type="button">← Menu</button>
+          <span id="gameRoomBadge" class="room-pill hidden">ROOM: ------</span>
+        </div>
+        <div class="topbar-center">
+          <span id="directionPill" class="dir-pill">↻ Clockwise</span>
+          <span id="turnTimerPill" class="timer-pill hidden">⏱ 35s</span>
+        </div>
+        <div class="topbar-right">
+          <button id="btnGameRules" class="icon-btn" type="button" aria-label="How to Play">?</button>
+          <button id="btnGameMute" class="icon-btn" type="button" aria-label="Toggle Sound">🔊</button>
+        </div>
+      </header>
+
+      <!-- Players HUD Strip -->
+      <section id="playersHud" class="players-hud" aria-label="Players"></section>
+
+      <!-- Main 6x6 Perimeter Board + Center Slot Machine Arena -->
+      <main class="board-stage">
+        <div id="boardGrid" class="board-grid">
+          <!-- 20 tiles injected by JS around the perimeter -->
+
+          <!-- Center Arena (rows 2..5, cols 2..5) -->
+          <div class="center-arena">
+            <div id="turnBanner" class="arena-turn-banner">
+              <span class="turn-dot"></span>
+              <div class="turn-copy">
+                <strong id="turnHeadline">Player 1's Turn</strong>
+                <span id="turnSubline">Roll the dice to move!</span>
+              </div>
+              <div id="diceBadge" class="dice-badge hidden">🎲 6</div>
+            </div>
+
+            <!-- 3-Reel Slot Machine -->
+            <div id="slotMachine" class="slot-machine">
+              <div class="slot-header">
+                <span>🎰 SLOT MACHINE</span>
+                <span class="slot-odds">💰 Cash • 🏠 Free Tile • 💨 Bust • ⏪ Start • 🚨 Fine</span>
+              </div>
+              <div class="slot-reels">
+                <div class="slot-reel" id="reel0">🎰</div>
+                <div class="slot-reel" id="reel1">💰</div>
+                <div class="slot-reel" id="reel2">🏠</div>
+              </div>
+              <div id="slotOutcomeText" class="slot-outcome">Roll dice first, then spin the slots!</div>
+            </div>
+
+            <!-- Action Controls -->
+            <div id="actionControls" class="action-controls"></div>
+
+            <!-- Compact Live Feed -->
+            <div id="eventLog" class="event-log" aria-live="polite"></div>
+          </div>
+        </div>
+      </main>
+
+      <!-- UNO Chaos Card Hand Dock -->
+      <section class="hand-dock">
+        <div class="hand-head">
+          <span id="handTitle">🃏 Your UNO Chaos Cards</span>
+          <span id="handHint" class="muted-note">Play 1 card per turn (during Roll or Action phase)</span>
+        </div>
+        <div id="cardHand" class="card-hand"></div>
+      </section>
+    </div>
+  </div>
+
+  <!-- ==================== TARGET RIVAL MODAL ==================== -->
+  <div id="targetModal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="targetTitle">
+    <div class="modal-card target-card">
+      <div class="modal-head">
+        <h2 id="targetTitle">Choose a Target Rival</h2>
+        <button class="icon-btn" id="btnCancelTarget" type="button" aria-label="Cancel">✕</button>
+      </div>
+      <p id="targetCardDesc" class="modal-sub"></p>
+      <div id="targetList" class="target-list"></div>
+    </div>
+  </div>
+
+  <!-- ==================== GAME OVER MODAL ==================== -->
+  <div id="gameOverModal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="winTitle">
+    <div class="modal-card gameover-card">
+      <div class="trophy-burst" aria-hidden="true">🏆</div>
+      <h2 id="winTitle">Winner!</h2>
+      <p id="winSub" class="modal-sub">Last survivor standing!</p>
+      <div id="standingsList" class="standings-list"></div>
+      <div class="gameover-actions">
+        <button id="btnRematch" class="btn btn-primary" type="button">Play Again</button>
+        <button id="btnBackToLobby" class="btn btn-secondary hidden" type="button">Back to Lobby</button>
+        <button id="btnGameOverMenu" class="btn btn-ghost" type="button">Main Menu</button>
+      </div>
+      <p id="guestRematchNote" class="muted-note hidden">Waiting for host to start a rematch…</p>
+    </div>
+  </div>
+
+  <!-- ==================== RULES MODAL ==================== -->
+  <div id="rulesModal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="rulesHeading">
+    <div class="modal-card rules-card">
+      <div class="modal-head">
+        <h2 id="rulesHeading">How to Play Debt Spin</h2>
+        <button class="icon-btn" data-close="rulesModal" type="button" aria-label="Close">✕</button>
+      </div>
+      <ul class="rules-list">
+        <li><strong>Start Broke ($0):</strong> Everyone begins at START with $0 cash and $0 debt. Pass START for +$150.</li>
+        <li><strong>$1,000 Debt = You Lose!</strong> Unpaid fines and trespass fees accumulate on your Debt Meter. Hit <strong>$1,000 Debt</strong> and you're eliminated (and lose all your properties). Last survivor wins!</li>
+        <li><strong>Trespassing Fees:</strong> Land on a tile owned by another player and you MUST pay their trespassing fine! Owning multiple tiles of the same color boosts the fine (+$50 per extra tile).</li>
+        <li><strong>Spin the Slot Machine Every Turn:</strong> Land on <strong>💰 Cash</strong>, <strong>🏠 Free Property</strong> (instantly claims the tile you're standing on for $0!), <strong>💨 Nothing</strong>, <strong>⏪ Sent Back to Start</strong>, or <strong>🚨 Fine</strong> (pay now with cash OR defer onto your Debt meter!).</li>
+        <li><strong>UNO Chaos Cards:</strong> Play 1 card per turn to 🚫 Skip, 🔄 Reverse turn order, 💣 slap +$250 Debt on a rival, 🔀 Swap spots onto your property, 🃏 Wild Tax everyone, 🛡️ Wipe $250 Debt, or 🎟️ Free Deed!</li>
+      </ul>
+      <button class="btn btn-primary btn-block" data-close="rulesModal" type="button">Let's Spin!</button>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+  <script src="https://cdn.socket.io/4.7.4/socket.io.min.js"></script>
+  <script src="engine.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

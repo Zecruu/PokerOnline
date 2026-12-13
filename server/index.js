@@ -11,6 +11,7 @@ const { Room } = require('./models');
 const { createDeck, shuffleDeck, evaluateHand, makeAIDecision, getRandomTaunt, HoldemRules } = require('./gameLogic');
 const { registerMahjongHandlers } = require('./mahjong');
 const { registerMatchDuelHandlers } = require('./matchduel');
+const { registerDebtSpinHandlers } = require('./debtspin');
 const {
     isBlackjackRoom,
     createBlackjackTable,
@@ -3397,6 +3398,9 @@ registerMahjongHandlers(io);
 
 // ─── Flip Match Socket.io events ─────────────────────────
 registerMatchDuelHandlers(io);
+
+// ─── Debt Spin Socket.io events ──────────────────────────
+registerDebtSpinHandlers(io);
 
 // ─── KC Socket.io events ─────────────────────────────────
 io.on('connection', (socket) => {
