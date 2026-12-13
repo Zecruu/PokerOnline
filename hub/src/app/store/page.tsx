@@ -8,7 +8,7 @@ const ALL_GAMES = [
   {
     id: "debt-spin",
     title: "Debt Spin",
-    description: "UNO meets slot-machine board chaos! Start with $0, spin for cash, free properties, or fines, charge trespassing fees, and don't hit $1,000 Debt!",
+    description: "Start with $500 and walk the board! Land on Power Card tiles for money, free properties, or power boosters — dodge Debt tiles & rival rent before hitting $1,000 Debt!",
     thumbnail: "/games/debt-spin/thumbnail.svg",
     href: "/games/debt-spin/index.html",
     badge: "NEW",

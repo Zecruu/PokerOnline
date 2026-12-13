@@ -1,12 +1,17 @@
 /**
- * Debt Spin — Client Controller (Online 2-4P, Solo vs Bots, Pass & Play)
+ * Debt Spin — Reworked Client Controller
+ * - Players start with $500 cash ($0 debt)
+ * - Medium-pace tile-by-tile walking animation (280ms per step)
+ * - Debt/fees only on landing (Debt tiles or Owned Properties)
+ * - Power Card tiles grant Money, Free Property (click any unowned tile!), or a holdable Power Card
+ * - Online 2-4P (Socket.IO), Solo vs Bots, and Pass & Play
  */
 (function () {
     'use strict';
 
     const E = window.DebtSpinEngine;
+    const WALK_STEP_MS = 280; // Medium-pace tile-by-tile step speed
 
-    // Map board tile index (0..19) to 6x6 CSS grid row/col (1-based)
     const TILE_GRID_POS = [
         [1, 1], [1, 2], [1, 3], [1, 4], [1, 5], [1, 6], // Top: 0..5
         [2, 6], [3, 6], [4, 6], [5, 6],                 // Right: 6..9
@@ -42,7 +47,7 @@
             osc.type = type || 'triangle';
             osc.frequency.setValueAtTime(freq, t);
             g.gain.setValueAtTime(0.0001, t);
-            g.gain.exponentialRampToValueAtTime(vol || 0.08, t + 0.015);
+            g.gain.exponentialRampToValueAtTime(vol || 0.08, t + 0.012);
             g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
             osc.connect(g);
             g.connect(ctx.destination);
@@ -50,11 +55,13 @@
             osc.stop(t + dur + 0.02);
         }
         dice() {
-            this.tone(320, 0.05, 'square', 0.04, 0);
-            this.tone(420, 0.05, 'square', 0.04, 0.05);
-            this.tone(540, 0.08, 'triangle', 0.06, 0.10);
+            this.tone(330, 0.05, 'square', 0.04, 0);
+            this.tone(440, 0.05, 'square', 0.04, 0.05);
+            this.tone(560, 0.07, 'triangle', 0.05, 0.10);
         }
-        spinTick() { this.tone(520 + Math.random() * 240, 0.04, 'triangle', 0.04, 0); }
+        step(stepNum) {
+            this.tone(360 + (stepNum % 6) * 35, 0.055, 'triangle', 0.05, 0);
+        }
         good() {
             this.tone(523, 0.12, 'triangle', 0.09, 0);
             this.tone(659, 0.13, 'triangle', 0.09, 0.07);
@@ -62,11 +69,7 @@
         }
         warn() {
             this.tone(240, 0.14, 'sawtooth', 0.05, 0);
-            this.tone(180, 0.20, 'sawtooth', 0.05, 0.10);
-        }
-        card() {
-            this.tone(640, 0.08, 'sine', 0.07, 0);
-            this.tone(860, 0.12, 'triangle', 0.07, 0.06);
+            this.tone(180, 0.18, 'sawtooth', 0.05, 0.10);
         }
         win() {
             [523, 659, 784, 1046].forEach((n, i) => this.tone(n, 0.25, 'triangle', 0.10, i * 0.09));
@@ -92,9 +95,13 @@
             this.soloSeats = 4;
             this.passNames = ['Player 1', 'Player 2'];
 
-            this.lastAnimatedSpinSeq = 0;
-            this.spinAnimTimer = null;
-            this.pendingCardUid = null;
+            // Smooth tile-by-tile walking state
+            this.visualPositions = {}; // playerIndex -> currently displayed tile index
+            this.lastAnimatedMoveSeq = 0;
+            this.isWalking = false;
+            this.walkingPlayerIndex = null;
+            this.walkTimer = null;
+
             this.winModalShown = false;
             this.toastTimer = null;
 
@@ -182,12 +189,12 @@
             E.BOARD_TILES.forEach((tile) => {
                 const [row, col] = TILE_GRID_POS[tile.index];
                 const el = document.createElement('div');
-                el.className = `board-tile ${tile.type !== 'property' ? 'is-corner' : ''} ${tile.type === 'shark' ? 'is-shark' : ''}`;
+                el.className = `board-tile is-${tile.type}`;
                 el.id = `tile_${tile.index}`;
                 el.style.gridRow = String(row);
                 el.style.gridColumn = String(col);
                 el.title = tile.type === 'property'
-                    ? `${tile.name} — Price $${tile.price}, Base Trespass Fee $${tile.fine}`
+                    ? `${tile.name} — Price $${tile.price}, Trespass Fee $${tile.fine}`
                     : `${tile.name} — ${tile.desc}`;
 
                 el.innerHTML = `
@@ -204,6 +211,8 @@
                     <div class="tile-tokens"></div>
                   </div>
                 `;
+
+                el.addEventListener('click', () => this.onTileClick(tile.index));
                 grid.insertBefore(el, arena);
             });
         }
@@ -264,6 +273,7 @@
                 this.copyText(url, 'Invite link copied!');
             });
 
+            this.bindSegmented('lobbyCashPicker', (v) => this.sendLobbySetting({ startingCash: Number(v) }));
             this.bindSegmented('lobbyDebtPicker', (v) => this.sendLobbySetting({ debtLimit: Number(v) }));
             this.bindSegmented('lobbyBotsPicker', (v) => this.sendLobbySetting({ fillBots: v === '1' }));
             this.bindSegmented('lobbyTimerPicker', (v) => this.sendLobbySetting({ turnTimeSec: Number(v) }));
@@ -275,11 +285,7 @@
                 });
             });
 
-            // Target picker & Game Over
-            document.getElementById('btnCancelTarget').addEventListener('click', () => {
-                this.pendingCardUid = null;
-                this.closeModal('targetModal');
-            });
+            // Exit & Game Over
             document.getElementById('btnExitGame').addEventListener('click', () => this.exitToMenu());
             document.getElementById('btnGameOverMenu').addEventListener('click', () => this.exitToMenu());
             document.getElementById('btnRematch').addEventListener('click', () => this.handleRematch());
@@ -376,33 +382,41 @@
         clearTimers() {
             if (this.botTimer) { clearTimeout(this.botTimer); this.botTimer = null; }
             if (this.turnTickTimer) { clearInterval(this.turnTickTimer); this.turnTickTimer = null; }
-            if (this.spinAnimTimer) { clearInterval(this.spinAnimTimer); this.spinAnimTimer = null; }
+            if (this.walkTimer) { clearTimeout(this.walkTimer); this.walkTimer = null; }
+            this.isWalking = false;
+            this.walkingPlayerIndex = null;
+        }
+
+        resetVisualState() {
+            this.visualPositions = {};
+            this.lastAnimatedMoveSeq = 0;
+            this.winModalShown = false;
+            this.isWalking = false;
+            this.walkingPlayerIndex = null;
         }
 
         startSoloVsBots() {
             this.clearTimers();
+            this.resetVisualState();
             this.mode = 'solo';
             this.roomCode = null;
-            this.winModalShown = false;
-            this.lastAnimatedSpinSeq = 0;
 
-            const botNames = ['SharkBot', 'VegasBot', 'UnoBot'];
+            const botNames = ['SharkBot', 'VaultBot', 'PowerBot'];
             const roster = [{ id: 'human', name: this.getPlayerName(), color: E.PLAYER_COLORS[0], isBot: false }];
             for (let i = 1; i < this.soloSeats; i++) {
                 roster.push({ id: `bot_${i}`, name: botNames[(i - 1) % botNames.length], color: E.PLAYER_COLORS[i], isBot: true });
             }
-            this.localGame = E.createGame(roster, { debtLimit: 1000 });
-            this.syncLocalState();
+            this.localGame = E.createGame(roster, { startingCash: 500, debtLimit: 1000 });
             this.showScreen('gameScreen');
             this.closeModal('gameOverModal');
+            this.applyNewState(E.getSnapshotForViewer(this.localGame, 'human'));
         }
 
         startPassAndPlay() {
             this.clearTimers();
+            this.resetVisualState();
             this.mode = 'pass';
             this.roomCode = null;
-            this.winModalShown = false;
-            this.lastAnimatedSpinSeq = 0;
 
             const roster = this.passNames.map((n, i) => ({
                 id: `local_${i}`,
@@ -410,33 +424,121 @@
                 color: E.PLAYER_COLORS[i % E.PLAYER_COLORS.length],
                 isBot: false
             }));
-            this.localGame = E.createGame(roster, { debtLimit: 1000 });
-            this.syncLocalState();
+            this.localGame = E.createGame(roster, { startingCash: 500, debtLimit: 1000 });
             this.showScreen('gameScreen');
             this.closeModal('gameOverModal');
-        }
-
-        syncLocalState() {
-            if (!this.localGame) return;
-            const viewer = this.mode === 'solo' ? 'human' : null;
-            this.state = E.getSnapshotForViewer(this.localGame, viewer);
-            this.renderGame();
-            this.maybeScheduleLocalBot();
+            this.applyNewState(E.getSnapshotForViewer(this.localGame, null));
         }
 
         maybeScheduleLocalBot() {
             if (this.mode !== 'solo' || !this.localGame || this.localGame.phase === 'finished') return;
+            if (this.isWalking) return; // Always wait until walk animation finishes!
             const active = this.localGame.players[this.localGame.currentTurn];
             if (!active || !active.isBot) return;
 
             clearTimeout(this.botTimer);
             this.botTimer = setTimeout(() => {
                 this.botTimer = null;
-                if (!this.localGame || this.localGame.phase === 'finished') return;
+                if (!this.localGame || this.localGame.phase === 'finished' || this.isWalking) return;
                 const step = E.runBotStep(this.localGame);
                 if (step && step.action === 'roll') this.audio.dice();
-                this.syncLocalState();
-            }, 850);
+                this.applyNewState(E.getSnapshotForViewer(this.localGame, 'human'));
+            }, 720);
+        }
+
+        // ─── MEDIUM-PACE TILE-BY-TILE WALKING ANIMATION ─────────────────
+        applyNewState(nextState) {
+            if (!nextState) return;
+            const prevState = this.state;
+            this.state = nextState;
+
+            // Initialize visual positions on fresh match / reconnect
+            if (!prevState || Object.keys(this.visualPositions).length !== nextState.players.length || (nextState.lastMove === null && this.lastAnimatedMoveSeq > 0)) {
+                this.visualPositions = {};
+                nextState.players.forEach((p) => { this.visualPositions[p.index] = p.pos; });
+                this.lastAnimatedMoveSeq = nextState.lastMove ? nextState.lastMove.seq : 0;
+                this.isWalking = false;
+                this.walkingPlayerIndex = null;
+                this.renderGame();
+                this.maybeScheduleLocalBot();
+                return;
+            }
+
+            const mv = nextState.lastMove;
+            if (mv && mv.seq > this.lastAnimatedMoveSeq) {
+                this.lastAnimatedMoveSeq = mv.seq;
+                this.startWalkAnimation(mv);
+                return;
+            }
+
+            // Sync non-walking positions immediately
+            nextState.players.forEach((p) => {
+                if (!this.isWalking || p.index !== this.walkingPlayerIndex) {
+                    this.visualPositions[p.index] = p.pos;
+                }
+            });
+            this.renderGame();
+            this.maybeScheduleLocalBot();
+        }
+
+        startWalkAnimation(mv) {
+            if (this.walkTimer) { clearTimeout(this.walkTimer); this.walkTimer = null; }
+            this.isWalking = true;
+            this.walkingPlayerIndex = mv.playerIndex;
+            this.visualPositions[mv.playerIndex] = mv.fromPos;
+
+            // Animate dice tumbling briefly
+            const diceEl = document.getElementById('diceFace');
+            if (diceEl) {
+                diceEl.textContent = String(mv.steps);
+                diceEl.classList.add('rolling');
+                setTimeout(() => diceEl.classList.remove('rolling'), 320);
+            }
+
+            this.renderGame(); // Renders starting position with "Walking..." banner
+
+            let stepNum = 0;
+            const totalSteps = mv.steps;
+            const boardLen = E.BOARD_TILES.length;
+
+            const stepNext = () => {
+                stepNum += 1;
+                const nextTile = (mv.fromPos + stepNum) % boardLen;
+                this.visualPositions[mv.playerIndex] = nextTile;
+                this.audio.step(stepNum);
+                this.renderBoardOnly(nextTile);
+
+                if (stepNum < totalSteps) {
+                    this.walkTimer = setTimeout(stepNext, WALK_STEP_MS);
+                } else {
+                    this.walkTimer = setTimeout(() => {
+                        this.walkTimer = null;
+                        this.isWalking = false;
+                        this.walkingPlayerIndex = null;
+                        if (this.state) {
+                            this.state.players.forEach((p) => { this.visualPositions[p.index] = p.pos; });
+                            this.playLandingSound(mv.toPos);
+                            this.renderGame();
+                            this.maybeScheduleLocalBot();
+                        }
+                    }, 180);
+                }
+            };
+
+            this.walkTimer = setTimeout(stepNext, 220);
+        }
+
+        playLandingSound(tileIndex) {
+            const tile = E.getTile(tileIndex);
+            if (!tile || !this.state) return;
+            if (tile.type === 'power') this.audio.good();
+            else if (tile.type === 'debt') this.audio.warn();
+            else if (tile.type === 'property') {
+                const pr = this.state.properties[tileIndex];
+                if (pr && pr.ownerIndex !== null && pr.ownerIndex !== this.state.currentTurn) {
+                    this.audio.warn();
+                }
+            }
         }
 
         // ─── ONLINE SOCKET.IO ───────────────────────────────────────────
@@ -472,8 +574,9 @@
                     this.lobby = d.lobby;
                     this.hostToken = d.lobby.hostToken;
                 }
+                this.clearTimers();
+                this.resetVisualState();
                 this.state = null;
-                this.winModalShown = false;
                 this.closeModal('gameOverModal');
                 this.showScreen('lobbyScreen');
                 this.renderLobby();
@@ -483,13 +586,12 @@
                 this.roomCode = payload.code;
                 this.hostToken = payload.hostToken;
                 this.turnDeadline = payload.turnDeadline || null;
-                this.state = payload.state;
-                if (this.state.phase !== 'finished') {
+                if (payload.state.phase !== 'finished') {
                     this.winModalShown = false;
                     this.closeModal('gameOverModal');
                 }
                 this.showScreen('gameScreen');
-                this.renderGame();
+                this.applyNewState(payload.state);
                 this.syncTurnTimerLoop();
             });
             return this.socket;
@@ -545,6 +647,7 @@
 
         leaveOnlineRoom() {
             this.clearTimers();
+            this.resetVisualState();
             if (this.socket && this.roomCode) this.socket.emit('ds:leaveRoom');
             this.roomCode = null;
             this.lobby = null;
@@ -555,8 +658,8 @@
 
         exitToMenu() {
             this.clearTimers();
+            this.resetVisualState();
             this.closeModal('gameOverModal');
-            this.closeModal('targetModal');
             if (this.mode === 'online') { this.leaveOnlineRoom(); return; }
             this.localGame = null;
             this.state = null;
@@ -594,7 +697,8 @@
             }).join('');
 
             const s = this.lobby.settings;
-            this.setSegmentedValue('lobbyDebtPicker', s.debtLimit);
+            this.setSegmentedValue('lobbyCashPicker', s.startingCash || 500);
+            this.setSegmentedValue('lobbyDebtPicker', s.debtLimit || 1000);
             this.setSegmentedValue('lobbyBotsPicker', s.fillBots ? '1' : '0');
             this.setSegmentedValue('lobbyTimerPicker', s.turnTimeSec || 0);
             document.querySelectorAll('#lobbySettingsPanel .seg-btn').forEach((b) => { b.disabled = !isHost; });
@@ -617,20 +721,9 @@
             }
         }
 
-        // ─── DISPATCH PLAYER ACTIONS ────────────────────────────────────
-        dispatchAction(event, payload, localFn) {
-            if (!this.isMyTurn()) return;
-            if (this.mode === 'online') {
-                this.socket.emit(event, { code: this.roomCode, ...(payload || {}) });
-            } else if (this.localGame) {
-                const res = localFn(this.localGame, this.localGame.currentTurn);
-                if (res && !res.ok && res.error) this.showToast(res.error);
-                else this.syncLocalState();
-            }
-        }
-
+        // ─── DISPATCH ACTIONS ───────────────────────────────────────────
         isMyTurn() {
-            if (!this.state || this.state.phase === 'finished') return false;
+            if (!this.state || this.state.phase === 'finished' || this.isWalking) return false;
             const active = this.state.players[this.state.currentTurn];
             if (!active || active.eliminated) return false;
             if (this.mode === 'online') return active.id === this.playerToken;
@@ -645,62 +738,85 @@
             return this.state.players[this.state.currentTurn];
         }
 
-        // ─── SLOT MACHINE ANIMATION ─────────────────────────────────────
-        animateSlotIfNew(slot) {
-            const machine = document.getElementById('slotMachine');
-            const outEl = document.getElementById('slotOutcomeText');
-            const r0 = document.getElementById('reel0');
-            const r1 = document.getElementById('reel1');
-            const r2 = document.getElementById('reel2');
-
-            if (!slot) {
-                r0.textContent = '🎰'; r1.textContent = '💰'; r2.textContent = '🏠';
-                outEl.textContent = 'Roll dice first, then spin the slots!';
-                outEl.className = 'slot-outcome';
-                return;
-            }
-
-            if (slot.spinSeq === this.lastAnimatedSpinSeq) {
-                r0.textContent = slot.reels[0];
-                r1.textContent = slot.reels[1];
-                r2.textContent = slot.reels[2];
-                outEl.textContent = slot.detail;
-                outEl.className = `slot-outcome ${slot.type === 'money' || slot.type === 'free_property' ? 'good' : (slot.type === 'fine' || slot.type === 'back_to_start' ? 'warn' : '')}`;
-                return;
-            }
-
-            this.lastAnimatedSpinSeq = slot.spinSeq;
-            clearInterval(this.spinAnimTimer);
-            const pool = ['💰', '🏠', '🚨', '⏪', '💨', '💵', '💀', '🎰'];
-            let ticks = 0;
-            machine.classList.add('spinning');
-            outEl.textContent = 'Spinning the reels…';
-            outEl.className = 'slot-outcome';
-
-            this.spinAnimTimer = setInterval(() => {
-                ticks++;
-                this.audio.spinTick();
-                r0.textContent = pool[Math.floor(Math.random() * pool.length)];
-                r1.textContent = pool[Math.floor(Math.random() * pool.length)];
-                r2.textContent = pool[Math.floor(Math.random() * pool.length)];
-                if (ticks >= 7) {
-                    clearInterval(this.spinAnimTimer);
-                    this.spinAnimTimer = null;
-                    machine.classList.remove('spinning');
-                    r0.textContent = slot.reels[0];
-                    r1.textContent = slot.reels[1];
-                    r2.textContent = slot.reels[2];
-                    outEl.textContent = slot.detail;
-                    const isGood = slot.type === 'money' || slot.type === 'free_property';
-                    const isBad = slot.type === 'fine' || slot.type === 'back_to_start';
-                    outEl.className = `slot-outcome ${isGood ? 'good' : (isBad ? 'warn' : '')}`;
-                    if (isGood) this.audio.good();
-                    else if (isBad) this.audio.warn();
+        dispatchAction(event, payload, localFn) {
+            if (!this.isMyTurn()) return;
+            if (this.mode === 'online') {
+                this.socket.emit(event, { code: this.roomCode, ...(payload || {}) });
+            } else if (this.localGame) {
+                const res = localFn(this.localGame, this.localGame.currentTurn);
+                if (res && !res.ok && res.error) this.showToast(res.error);
+                else {
+                    const viewer = this.mode === 'solo' ? 'human' : null;
+                    this.applyNewState(E.getSnapshotForViewer(this.localGame, viewer));
                 }
-            }, 70);
+            }
         }
 
-        // ─── MAIN RENDER ────────────────────────────────────────────────
+        onTileClick(tileIndex) {
+            if (!this.state || !this.isMyTurn() || this.state.phase !== 'pick_property') return;
+            const tile = E.getTile(tileIndex);
+            const prop = this.state.properties[tileIndex];
+            if (!tile || tile.type !== 'property' || !prop || prop.ownerIndex !== null) return;
+            this.audio.good();
+            this.dispatchAction('ds:claimFreeProperty', { tileIndex }, (g, i) => E.claimFreeProperty(g, i, tileIndex));
+        }
+
+        // ─── RENDER BOARD & UI ──────────────────────────────────────────
+        renderBoardOnly(steppingTileIndex) {
+            const st = this.state;
+            if (!st) return;
+            const pickMode = !this.isWalking && this.isMyTurn() && st.phase === 'pick_property';
+            const active = st.players[st.currentTurn];
+
+            E.BOARD_TILES.forEach((tile) => {
+                const el = document.getElementById(`tile_${tile.index}`);
+                if (!el) return;
+                const prop = st.properties[tile.index];
+                const owner = (prop && prop.ownerIndex !== null) ? st.players[prop.ownerIndex] : null;
+                const isPickable = pickMode && tile.type === 'property' && !owner;
+                const isStepping = steppingTileIndex !== undefined
+                    ? tile.index === steppingTileIndex
+                    : (!this.isWalking && active && !active.eliminated && (this.visualPositions[active.index] ?? active.pos) === tile.index);
+
+                el.classList.toggle('is-owned', !!owner);
+                el.classList.toggle('is-stepping', !!isStepping);
+                el.classList.toggle('is-pickable', !!isPickable);
+                if (owner) el.style.setProperty('--owner-color', owner.color);
+                else el.style.removeProperty('--owner-color');
+
+                const dot = el.querySelector('.tile-owner-dot');
+                dot.classList.toggle('hidden', !owner);
+
+                const meta = el.querySelector('.tile-meta');
+                if (tile.type === 'property') {
+                    if (isPickable) {
+                        meta.innerHTML = `<span class="power-tag">FREE!</span>`;
+                    } else if (owner) {
+                        meta.innerHTML = `<span class="fine-tag">Fee $${prop.currentFine}</span>`;
+                    } else {
+                        meta.innerHTML = `<span class="price-tag">$${tile.price}</span><span class="fine-tag">F:$${tile.fine}</span>`;
+                    }
+                } else if (tile.type === 'debt') {
+                    meta.innerHTML = `<span class="fine-tag">-$${tile.fine}</span>`;
+                } else if (tile.type === 'power') {
+                    meta.innerHTML = `<span class="power-tag">DRAW ⚡</span>`;
+                } else {
+                    meta.innerHTML = `<span>Safe</span>`;
+                }
+
+                const tokensWrap = el.querySelector('.tile-tokens');
+                const standing = st.players.filter((p) => {
+                    if (p.eliminated) return false;
+                    const vPos = this.visualPositions[p.index] !== undefined ? this.visualPositions[p.index] : p.pos;
+                    return vPos === tile.index;
+                });
+                tokensWrap.innerHTML = standing.map((p) => {
+                    const hopping = this.isWalking && p.index === this.walkingPlayerIndex && tile.index === steppingTileIndex;
+                    return `<span class="token-chip ${hopping ? 'token-hop' : ''}" style="--tcolor:${p.color}" title="${this.esc(p.name)}">${this.esc(p.name.charAt(0).toUpperCase())}</span>`;
+                }).join('');
+            });
+        }
+
         renderGame() {
             const st = this.state;
             if (!st) return;
@@ -711,9 +827,7 @@
                 roomBadge.classList.remove('hidden');
             } else roomBadge.classList.add('hidden');
 
-            const dirPill = document.getElementById('directionPill');
-            dirPill.textContent = st.direction === 1 ? '↻ Clockwise' : '↺ Reversed!';
-            dirPill.classList.toggle('reversed', st.direction === -1);
+            document.getElementById('turnCountPill').textContent = `Turn ${st.turnNumber}`;
 
             // Players HUD
             const debtLimit = st.settings.debtLimit || 1000;
@@ -733,9 +847,9 @@
                     <div class="hud-top">
                       <div class="hud-name-wrap">
                         <span class="hud-dot"></span>
-                        <span class="hud-name">${this.esc(p.name)}${isMe ? ' (You)' : ''}${p.eliminated ? ' 💀' : ''}</span>
+                        <span class="hud-name">${this.esc(p.name)}${isMe ? ' (You)' : ''}${p.hasShield ? ' 🛡️' : ''}${p.eliminated ? ' 💀' : ''}</span>
                       </div>
-                      <span class="hud-badges">🏠${owned} • 🃏${p.handCount}</span>
+                      <span class="hud-badges">🏠${owned} • ⚡${p.powerCardsCount}</span>
                     </div>
                     <div class="hud-money-row">
                       <span class="hud-cash">$${p.cash} Cash</span>
@@ -749,93 +863,137 @@
             }).join('');
 
             // Board Tiles + Tokens
+            this.renderBoardOnly();
+
+            // Turn Banner & Dice
             const active = st.players[st.currentTurn];
-            E.BOARD_TILES.forEach((tile) => {
-                const el = document.getElementById(`tile_${tile.index}`);
-                if (!el) return;
-                const prop = st.properties[tile.index];
-                const owner = (prop && prop.ownerIndex !== null) ? st.players[prop.ownerIndex] : null;
-
-                el.classList.toggle('is-owned', !!owner);
-                el.classList.toggle('is-active-pos', !!active && !active.eliminated && active.pos === tile.index);
-                if (owner) el.style.setProperty('--owner-color', owner.color);
-                else el.style.removeProperty('--owner-color');
-
-                const dot = el.querySelector('.tile-owner-dot');
-                dot.classList.toggle('hidden', !owner);
-
-                const meta = el.querySelector('.tile-meta');
-                if (tile.type === 'property') {
-                    meta.innerHTML = owner
-                        ? `<span class="fine-tag">Fee $${prop.currentFine}</span>`
-                        : `<span class="price-tag">$${tile.price}</span><span class="fine-tag">F:$${tile.fine}</span>`;
-                } else if (tile.type === 'shark') {
-                    meta.innerHTML = `<span class="fine-tag">-$${tile.fine}</span>`;
-                } else if (tile.type === 'start') {
-                    meta.innerHTML = `<span class="price-tag">+$150</span>`;
-                } else {
-                    meta.innerHTML = `<span>Card</span>`;
-                }
-
-                const tokensWrap = el.querySelector('.tile-tokens');
-                const standing = st.players.filter((p) => !p.eliminated && p.pos === tile.index);
-                tokensWrap.innerHTML = standing.map((p) =>
-                    `<span class="token-chip" style="--tcolor:${p.color}" title="${this.esc(p.name)}">${this.esc(p.name.charAt(0).toUpperCase())}</span>`
-                ).join('');
-            });
-
-            // Turn Banner
             const banner = document.getElementById('turnBanner');
             banner.style.setProperty('--turn-color', active ? active.color : '#00d4aa');
             const myTurn = this.isMyTurn();
-            const phaseHints = {
-                roll: myTurn ? 'Step 1: Roll Dice to move (or play a Chaos Card)!' : 'Rolling dice…',
-                spin: myTurn ? 'Step 2: Spin the Slot Machine!' : 'Spinning the Slot Machine…',
-                resolve_debt: myTurn ? `Fine due ($${st.pendingDebt ? st.pendingDebt.amount : 0}): Pay Cash or Accumulate Debt!` : 'Deciding whether to pay or take Debt…',
-                action: myTurn ? 'Step 3: Buy property, Pay Debt, play a Chaos Card, or End Turn!' : 'Taking turn actions…',
-                finished: 'Game Over!'
-            };
-            document.getElementById('turnHeadline').textContent = st.phase === 'finished'
-                ? 'Match Complete!'
-                : (myTurn && this.mode !== 'pass' ? 'YOUR TURN' : `${active.name}'s Turn`);
-            document.getElementById('turnSubline').textContent = phaseHints[st.phase] || '';
 
-            const diceBadge = document.getElementById('diceBadge');
-            if (st.lastDice) {
-                diceBadge.textContent = `🎲 ${st.lastDice}`;
-                diceBadge.classList.remove('hidden');
-            } else diceBadge.classList.add('hidden');
+            const diceEl = document.getElementById('diceFace');
+            diceEl.textContent = st.lastDice ? String(st.lastDice) : '🎲';
 
-            // Slot Machine
-            this.animateSlotIfNew(st.lastSlot);
+            if (this.isWalking) {
+                const mover = st.players[this.walkingPlayerIndex];
+                document.getElementById('turnHeadline').textContent = `${mover ? mover.name : 'Player'} is walking…`;
+                document.getElementById('turnSubline').textContent = `Rolled a ${st.lastMove ? st.lastMove.steps : ''}!`;
+            } else if (st.phase === 'finished') {
+                document.getElementById('turnHeadline').textContent = 'Match Complete!';
+                document.getElementById('turnSubline').textContent = 'Last survivor wins!';
+            } else {
+                const hints = {
+                    roll: myTurn ? 'Roll the dice to walk around the board!' : 'Rolling dice…',
+                    pick_property: myTurn ? 'FREE PROPERTY! Click any glowing unowned property on the board!' : 'Choosing a free property…',
+                    action: myTurn ? 'Buy property, pay debt, use a Power Card, or End Turn!' : 'Finishing turn…'
+                };
+                document.getElementById('turnHeadline').textContent = (myTurn && this.mode !== 'pass') ? 'YOUR TURN' : `${active.name}'s Turn`;
+                document.getElementById('turnSubline').textContent = hints[st.phase] || '';
+            }
 
-            // Contextual Action Buttons
+            // Center Spotlight Card
+            this.renderSpotlight();
+
+            // Action Buttons
             this.renderActionButtons();
 
-            // Event Log
-            document.getElementById('eventLog').innerHTML = st.log.map((item) =>
+            // Event Log (hold newest landing entry while walking so it doesn't spoil arrival!)
+            const logEntries = this.isWalking ? st.log.slice(1) : st.log;
+            document.getElementById('eventLog').innerHTML = logEntries.map((item) =>
                 `<div class="log-line ${item.kind || 'info'}">${this.esc(item.text)}</div>`
             ).join('');
 
-            // UNO Chaos Card Hand
-            this.renderCardHand();
+            // Holdable Power Cards Tray
+            this.renderPowerTray();
 
-            // Game Over modal
-            if (st.phase === 'finished' && !this.winModalShown) {
+            if (!this.isWalking && st.phase === 'finished' && !this.winModalShown) {
                 this.winModalShown = true;
                 this.audio.win();
                 setTimeout(() => this.showGameOverModal(), 450);
             }
         }
 
+        renderSpotlight() {
+            const st = this.state;
+            const cardEl = document.getElementById('spotlightCard');
+            const iconEl = document.getElementById('spotlightIcon');
+            const titleEl = document.getElementById('spotlightTitle');
+            const descEl = document.getElementById('spotlightDesc');
+
+            cardEl.className = 'spotlight-card';
+
+            if (this.isWalking) {
+                iconEl.textContent = '👣';
+                titleEl.textContent = 'Walking…';
+                descEl.textContent = 'Moving tile-by-tile — only the tile you land on counts!';
+                return;
+            }
+
+            const active = st.players[st.currentTurn];
+            if (!active) return;
+            const tile = E.getTile(active.pos);
+
+            if (st.phase === 'pick_property') {
+                cardEl.classList.add('kind-power');
+                iconEl.textContent = '🏠';
+                titleEl.textContent = 'FREE PROPERTY POWER CARD!';
+                descEl.textContent = 'Tap any glowing unowned property tile on the board to claim it for $0!';
+                return;
+            }
+
+            if (tile.type === 'power' && st.lastPowerDraw && st.phase === 'action') {
+                cardEl.classList.add('kind-power');
+                iconEl.textContent = st.lastPowerDraw.icon;
+                titleEl.textContent = `⚡ ${st.lastPowerDraw.title}`;
+                descEl.textContent = st.lastPowerDraw.detail;
+                return;
+            }
+
+            if (tile.type === 'debt' && st.phase === 'action') {
+                cardEl.classList.add('kind-debt');
+                iconEl.textContent = tile.icon;
+                titleEl.textContent = `${tile.name} (-$${tile.fine})`;
+                descEl.textContent = 'Cash pays first; any unpaid balance goes onto your Debt meter!';
+                return;
+            }
+
+            if (tile.type === 'property') {
+                const prop = st.properties[tile.index];
+                if (prop.ownerIndex === null) {
+                    cardEl.classList.add('kind-good');
+                    iconEl.textContent = tile.icon;
+                    titleEl.textContent = `${tile.name} — Available ($${tile.price})`;
+                    descEl.textContent = `Buy to charge rivals $${tile.fine} trespassing fee (+$50 per extra tile in this color)!`;
+                } else if (prop.ownerIndex === active.index) {
+                    iconEl.textContent = tile.icon;
+                    titleEl.textContent = `${tile.name} — Your Property`;
+                    descEl.textContent = `Safe! Rivals pay $${prop.currentFine} if they land here.`;
+                } else {
+                    const owner = st.players[prop.ownerIndex];
+                    cardEl.classList.add('kind-debt');
+                    iconEl.textContent = '🚧';
+                    titleEl.textContent = `${tile.name} — Owned by ${owner.name}`;
+                    descEl.textContent = `Trespassing fee: $${prop.currentFine}!`;
+                }
+                return;
+            }
+
+            iconEl.textContent = tile.icon;
+            titleEl.textContent = tile.name;
+            descEl.textContent = tile.desc || 'Roll the dice to walk the board!';
+        }
+
         renderActionButtons() {
             const wrap = document.getElementById('actionControls');
             const st = this.state;
-            const myTurn = this.isMyTurn();
             wrap.innerHTML = '';
 
             if (st.phase === 'finished') return;
-            if (!myTurn) {
+            if (this.isWalking) {
+                wrap.innerHTML = `<span class="muted-note">Stepping around the board…</span>`;
+                return;
+            }
+            if (!this.isMyTurn()) {
                 const active = st.players[st.currentTurn];
                 wrap.innerHTML = `<span class="muted-note">Waiting for ${this.esc(active ? active.name : 'player')}…</span>`;
                 return;
@@ -843,39 +1001,21 @@
 
             const active = st.players[st.currentTurn];
             if (st.phase === 'roll') {
-                const btn = this.makeBtn('🎲 Roll Dice', 'btn btn-primary', () => {
+                wrap.appendChild(this.makeBtn('🎲 Roll Dice', 'btn btn-primary', () => {
                     this.audio.dice();
                     this.dispatchAction('ds:rollDice', {}, (g, i) => E.rollDice(g, i));
-                });
-                wrap.appendChild(btn);
-            } else if (st.phase === 'spin') {
-                const btn = this.makeBtn('🎰 SPIN SLOT MACHINE!', 'btn btn-gold', () => {
-                    this.dispatchAction('ds:spinSlot', {}, (g, i) => E.spinSlot(g, i));
-                });
-                wrap.appendChild(btn);
-            } else if (st.phase === 'resolve_debt' && st.pendingDebt) {
-                const amt = st.pendingDebt.amount;
-                const cashPay = Math.min(active.cash, amt);
-                const debtRem = amt - cashPay;
-                const payLabel = debtRem > 0
-                    ? `💵 Pay $${cashPay} (+$${debtRem} Debt)`
-                    : `💵 Pay $${amt} Cash`;
-                wrap.appendChild(this.makeBtn(payLabel, 'btn btn-primary', () => {
-                    this.dispatchAction('ds:resolveDebt', { choice: 'pay' }, (g, i) => E.resolvePendingDebt(g, i, 'pay'));
                 }));
-                wrap.appendChild(this.makeBtn(`📈 Take +$${amt} Debt`, 'btn btn-danger', () => {
-                    this.dispatchAction('ds:resolveDebt', { choice: 'debt' }, (g, i) => E.resolvePendingDebt(g, i, 'debt'));
-                }));
+            } else if (st.phase === 'pick_property') {
+                wrap.innerHTML = `<span class="muted-note" style="color:#fde68a;font-weight:700">👆 Tap any glowing unowned property on the board!</span>`;
             } else if (st.phase === 'action') {
                 const tile = E.getTile(active.pos);
                 const prop = st.properties[tile.index];
                 if (tile.type === 'property' && prop && prop.ownerIndex === null) {
-                    const canBuy = active.cash >= tile.price;
                     const buyBtn = this.makeBtn(`🏠 Buy ${tile.short} ($${tile.price})`, 'btn btn-gold', () => {
                         this.audio.good();
                         this.dispatchAction('ds:buyProperty', {}, (g, i) => E.buyCurrentProperty(g, i));
                     });
-                    buyBtn.disabled = !canBuy;
+                    buyBtn.disabled = active.cash < tile.price;
                     wrap.appendChild(buyBtn);
                 }
 
@@ -893,88 +1033,55 @@
             }
         }
 
-        renderCardHand() {
+        renderPowerTray() {
             const st = this.state;
             const viewer = this.getViewerPlayer();
-            const titleEl = document.getElementById('handTitle');
-            const hintEl = document.getElementById('handHint');
-            const handEl = document.getElementById('cardHand');
+            const titleEl = document.getElementById('powerTitle');
+            const hintEl = document.getElementById('powerHint');
+            const tray = document.getElementById('powerTray');
 
-            if (!viewer || !Array.isArray(viewer.hand)) {
-                titleEl.textContent = '🃏 UNO Chaos Cards';
+            if (!viewer || !Array.isArray(viewer.powerCards)) {
+                titleEl.textContent = '⚡ Power Cards';
                 hintEl.textContent = 'Spectating…';
-                handEl.innerHTML = '';
+                tray.innerHTML = '';
                 return;
             }
 
             titleEl.textContent = this.mode === 'pass'
-                ? `🃏 ${viewer.name}'s Chaos Cards (${viewer.hand.length}/5)`
-                : `🃏 Your UNO Chaos Cards (${viewer.hand.length}/5)`;
+                ? `⚡ ${viewer.name}'s Power Cards (${viewer.powerCards.length}/4)`
+                : `⚡ Your Power Cards (${viewer.powerCards.length}/4)`;
 
-            const canPlayNow = this.isMyTurn() && (st.phase === 'roll' || st.phase === 'action') && !st.cardPlayedThisTurn;
-            hintEl.textContent = st.cardPlayedThisTurn
-                ? 'You already played a Chaos Card this turn.'
-                : (canPlayNow ? 'Tap any card to unleash chaos!' : 'Playable on your turn (Roll or Action phase).');
+            const canUse = this.isMyTurn() && (st.phase === 'roll' || st.phase === 'action');
+            hintEl.textContent = canUse
+                ? 'Tap an active Power Card to trigger it (Shields auto-block fines!)'
+                : 'Land on ⚡ POWER tiles to collect Power Cards';
 
-            if (viewer.hand.length === 0) {
-                handEl.innerHTML = `<span class="muted-note">No cards in hand — land on CHAOS DRAW or BONUS to draw more!</span>`;
+            if (viewer.powerCards.length === 0) {
+                tray.innerHTML = `<span class="muted-note">No Power Cards yet — land on ⚡ POWER tiles to win Money, Free Properties, or Power Cards!</span>`;
                 return;
             }
 
-            handEl.innerHTML = '';
-            viewer.hand.forEach((card) => {
+            tray.innerHTML = '';
+            viewer.powerCards.forEach((card) => {
                 const btn = document.createElement('button');
                 btn.type = 'button';
-                btn.className = `uno-card uno-${card.color}`;
-                btn.disabled = !canPlayNow;
+                btn.className = `power-card-btn ${card.passive ? 'is-passive' : ''}`;
+                btn.disabled = !card.passive && !canUse;
                 btn.innerHTML = `
-                  <div class="uno-top">
-                    <span>${this.esc(card.name)}</span>
-                    <span class="uno-icon">${card.icon}</span>
+                  <div class="pc-top">
+                    <span>${card.icon} ${this.esc(card.name)}</span>
+                    <span>${card.passive ? 'AUTO' : 'USE'}</span>
                   </div>
-                  <div class="uno-desc">${this.esc(card.desc)}</div>
+                  <div class="pc-desc">${this.esc(card.desc)}</div>
                 `;
-                btn.addEventListener('click', () => this.onCardClick(card));
-                handEl.appendChild(btn);
-            });
-        }
-
-        onCardClick(card) {
-            if (!this.isMyTurn()) return;
-            if (card.needsTarget) {
-                const rivals = this.state.players.filter((p) => !p.eliminated && p.index !== this.state.currentTurn);
-                if (rivals.length === 1) {
-                    this.executePlayCard(card.uid, rivals[0].index);
-                    return;
-                }
-                this.pendingCardUid = card.uid;
-                document.getElementById('targetTitle').textContent = `${card.icon} ${card.name} — Pick Target`;
-                document.getElementById('targetCardDesc').textContent = card.desc;
-                const list = document.getElementById('targetList');
-                list.innerHTML = '';
-                rivals.forEach((r) => {
-                    const b = document.createElement('button');
-                    b.type = 'button';
-                    b.className = 'target-btn';
-                    b.innerHTML = `
-                      <span><strong style="color:${r.color}">●</strong> ${this.esc(r.name)}</span>
-                      <span class="muted-note">$${r.cash} cash • $${r.debt} debt</span>
-                    `;
-                    b.addEventListener('click', () => {
-                        this.closeModal('targetModal');
-                        this.executePlayCard(card.uid, r.index);
+                if (!card.passive) {
+                    btn.addEventListener('click', () => {
+                        this.audio.good();
+                        this.dispatchAction('ds:usePowerCard', { cardUid: card.uid }, (g, i) => E.usePowerCard(g, i, card.uid));
                     });
-                    list.appendChild(b);
-                });
-                this.openModal('targetModal');
-            } else {
-                this.executePlayCard(card.uid, undefined);
-            }
-        }
-
-        executePlayCard(cardUid, targetIndex) {
-            this.audio.card();
-            this.dispatchAction('ds:playCard', { cardUid, targetIndex }, (g, i) => E.playCard(g, i, cardUid, targetIndex));
+                }
+                tray.appendChild(btn);
+            });
         }
 
         syncTurnTimerLoop() {

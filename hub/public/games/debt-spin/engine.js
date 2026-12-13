@@ -1,18 +1,21 @@
 /**
- * Debt Spin — Shared Game Engine (Browser UMD + Node CommonJS)
+ * Debt Spin — Reworked Shared Game Engine (Browser UMD + Node CommonJS)
  *
- * UNO meets Slot-Machine Property Board Game:
- * - Players start at tile 0 (START) with $0 cash and $0 debt
- * - Roll dice (1-6) to move around a 20-tile colorful perimeter board
- * - Land on an opponent's property -> pay Trespassing Fine (scales with color set)
- * - Spin the 3-reel Slot Machine every turn:
- *     1. MONEY (+cash)
- *     2. FREE PROPERTY (claim the property tile you're standing on for $0!)
- *     3. NOTHING (bust!)
- *     4. BACK TO START (sent straight to tile 0, no stimulus bonus)
- *     5. FINE / DEBT (pay now from cash OR accumulate into your Debt meter)
- * - Play UNO-style Chaos Cards (Skip, Reverse, +$250 Fine, Swap, Debt Wipe, Wild Tax, Free Deed)
- * - Once accumulated Debt reaches $1,000 -> BANKRUPT (Eliminated)! Last player standing wins!
+ * Rules:
+ * - Every player starts at START with $500 cash and $0 debt
+ * - Roll dice (1-6) and walk tile-by-tile around the 20-tile board
+ * - Only the tile you LAND on triggers an effect (never tiles you walk past)
+ * - Ways to GAIN money / assets:
+ *     - Land on a POWER CARD tile -> draws 1 of 3 rewards:
+ *         1) FREE PROPERTY (pick any unowned property on the board for $0!)
+ *         2) MONEY (+$200 or +$350 cash)
+ *         3) POWER CARD (holdable card added to your tray: Shield, Cash Drop, Debt Eraser, Free Claim, Rent Boost)
+ *     - Collect trespassing rent when rivals land on your owned properties
+ * - Ways to LOSE money / gain Debt:
+ *     - Land on a DEBT tile (-$150 to -$250)
+ *     - Land on another player's OWNED PROPERTY (pay their trespassing fee)
+ *     - Unpaid remainder after cash runs out accumulates onto your Debt meter
+ * - Hit $1,000 Debt -> BANKRUPT (Eliminated)! Last player standing wins!
  */
 (function (root, factory) {
     if (typeof module === 'object' && module.exports) {
@@ -23,76 +26,57 @@
 }(typeof self !== 'undefined' ? self : this, function () {
     'use strict';
 
+    const STARTING_CASH = 500;
     const DEBT_LIMIT = 1000;
-    const PASS_START_BONUS = 150;
-    const MAX_HAND = 5;
-    const STARTING_HAND_SIZE = 2;
-
+    const MAX_POWER_CARDS = 4;
     const PLAYER_COLORS = ['#00d4aa', '#ff5c8a', '#fbbf24', '#60a5fa'];
 
     // 20-tile square perimeter (6x6 grid):
-    // Top row:    0, 1, 2, 3, 4, 5
-    // Right col:  6, 7, 8, 9
-    // Bottom row: 10, 11, 12, 13, 14, 15 (right-to-left visually)
-    // Left col:   16, 17, 18, 19 (bottom-to-top visually)
+    // 11 Properties (4 color sets), 4 Power Card tiles, 4 Debt tiles, 1 Start tile
     const BOARD_TILES = [
-        { index: 0,  type: 'start',    name: 'START',          short: 'START',    icon: '🏁', color: 'corner', desc: 'Pass for +$150 cash' },
-        { index: 1,  type: 'property', name: 'Ember Alley',    short: 'Ember',    icon: '🔥', color: 'red',    price: 200, fine: 120 },
-        { index: 2,  type: 'property', name: 'Crimson Plaza',  short: 'Crimson',  icon: '🏮', color: 'red',    price: 250, fine: 150 },
-        { index: 3,  type: 'property', name: 'Velvet Lounge',  short: 'Velvet',   icon: '🍷', color: 'red',    price: 300, fine: 180 },
-        { index: 4,  type: 'property', name: 'Inferno Tower',  short: 'Inferno',  icon: '🌋', color: 'red',    price: 350, fine: 220 },
+        { index: 0,  type: 'start',    name: 'START',          short: 'START',   icon: '🏁', color: 'corner', desc: 'Safe starting tile' },
+        { index: 1,  type: 'property', name: 'Ember Alley',    short: 'Ember',   icon: '🔥', color: 'red',    price: 200, fine: 120 },
+        { index: 2,  type: 'power',    name: 'POWER CARD',     short: 'POWER',   icon: '⚡', color: 'power',  desc: 'Draw: Free Property, Money, or Power Card' },
+        { index: 3,  type: 'property', name: 'Crimson Plaza',  short: 'Crimson', icon: '🏮', color: 'red',    price: 260, fine: 160 },
+        { index: 4,  type: 'debt',     name: 'DEBT TRAP',      short: 'DEBT',    icon: '💀', color: 'debt',   fine: 150, desc: 'Lose $150 (cash or debt)' },
 
-        { index: 5,  type: 'action',   name: 'CHAOS DRAW',     short: 'DRAW',     icon: '🃏', color: 'corner', desc: 'Draw a free UNO Chaos Card' },
-        { index: 6,  type: 'property', name: 'Frost Dock',     short: 'Frost',    icon: '❄️', color: 'blue',   price: 220, fine: 130 },
-        { index: 7,  type: 'property', name: 'Azure Pier',     short: 'Azure',    icon: '⚓', color: 'blue',   price: 260, fine: 160 },
-        { index: 8,  type: 'property', name: 'Cobalt Club',    short: 'Cobalt',   icon: '💎', color: 'blue',   price: 320, fine: 200 },
-        { index: 9,  type: 'property', name: 'Glacier Vault',  short: 'Glacier',  icon: '🧊', color: 'blue',   price: 380, fine: 240 },
+        { index: 5,  type: 'power',    name: 'POWER CARD',     short: 'POWER',   icon: '⚡', color: 'power',  desc: 'Draw: Free Property, Money, or Power Card' },
+        { index: 6,  type: 'property', name: 'Frost Dock',     short: 'Frost',   icon: '❄️', color: 'blue',   price: 220, fine: 140 },
+        { index: 7,  type: 'property', name: 'Azure Pier',     short: 'Azure',   icon: '⚓', color: 'blue',   price: 280, fine: 180 },
+        { index: 8,  type: 'debt',     name: 'DEBT SHARK',     short: 'SHARK',   icon: '🦈', color: 'debt',   fine: 200, desc: 'Lose $200 (cash or debt)' },
+        { index: 9,  type: 'property', name: 'Glacier Vault',  short: 'Glacier', icon: '🧊', color: 'blue',   price: 340, fine: 220 },
 
-        { index: 10, type: 'shark',    name: 'DEBT SHARK',     short: 'SHARK',    icon: '🦈', color: 'corner', fine: 150, desc: 'Pay $150 or take +$150 Debt' },
-        { index: 11, type: 'property', name: 'Mint Market',    short: 'Mint',     icon: '🍀', color: 'green',  price: 240, fine: 140 },
-        { index: 12, type: 'property', name: 'Jade Arcade',    short: 'Jade',     icon: '🕹️', color: 'green',  price: 280, fine: 170 },
-        { index: 13, type: 'property', name: 'Clover Row',     short: 'Clover',   icon: '🌿', color: 'green',  price: 340, fine: 210 },
-        { index: 14, type: 'property', name: 'Emerald Dome',   short: 'Emerald',  icon: '🏛️', color: 'green',  price: 400, fine: 260 },
+        { index: 10, type: 'debt',     name: 'DEBT VAULT',     short: 'VAULT',   icon: '🚨', color: 'debt',   fine: 250, desc: 'Lose $250 (cash or debt)' },
+        { index: 11, type: 'property', name: 'Mint Market',    short: 'Mint',    icon: '🍀', color: 'green',  price: 240, fine: 150 },
+        { index: 12, type: 'power',    name: 'POWER CARD',     short: 'POWER',   icon: '⚡', color: 'power',  desc: 'Draw: Free Property, Money, or Power Card' },
+        { index: 13, type: 'property', name: 'Jade Arcade',    short: 'Jade',    icon: '🕹️', color: 'green',  price: 300, fine: 190 },
+        { index: 14, type: 'property', name: 'Emerald Dome',   short: 'Emerald', icon: '🏛️', color: 'green',  price: 380, fine: 240 },
 
-        { index: 15, type: 'bonus',    name: 'BONUS CARD',     short: 'BONUS',    icon: '🎁', color: 'corner', desc: '+$100 cash & draw a Chaos Card' },
-        { index: 16, type: 'property', name: 'Sunstrip',       short: 'Sunstrip', icon: '☀️', color: 'yellow', price: 260, fine: 160 },
-        { index: 17, type: 'property', name: 'Amber Diner',    short: 'Amber',    icon: '🍔', color: 'yellow', price: 320, fine: 200 },
-        { index: 18, type: 'property', name: 'Solar Casino',   short: 'Casino',   icon: '🎰', color: 'yellow', price: 380, fine: 250 },
-        { index: 19, type: 'property', name: 'Gold Penthouse', short: 'Gold PH',  icon: '👑', color: 'yellow', price: 450, fine: 300 }
+        { index: 15, type: 'power',    name: 'POWER CARD',     short: 'POWER',   icon: '⚡', color: 'power',  desc: 'Draw: Free Property, Money, or Power Card' },
+        { index: 16, type: 'property', name: 'Sunstrip',       short: 'Sunstrip',icon: '☀️', color: 'yellow', price: 260, fine: 170 },
+        { index: 17, type: 'debt',     name: 'TAX AUDIT',      short: 'AUDIT',   icon: '📉', color: 'debt',   fine: 200, desc: 'Lose $200 (cash or debt)' },
+        { index: 18, type: 'property', name: 'Solar Towers',   short: 'Solar',   icon: '🌆', color: 'yellow', price: 360, fine: 230 },
+        { index: 19, type: 'property', name: 'Gold Penthouse', short: 'Gold PH', icon: '👑', color: 'yellow', price: 440, fine: 290 }
     ];
 
-    const DISTRICT_COLORS = {
-        red:    { label: 'Ruby',    hex: '#f43f5e' },
-        blue:   { label: 'Sapphire',hex: '#38bdf8' },
-        green:  { label: 'Emerald', hex: '#22c55e' },
-        yellow: { label: 'Gold',    hex: '#fbbf24' },
-        corner: { label: 'Special', hex: '#a855f7' }
-    };
-
-    // Slot machine outcome table (weights total 100)
-    // Exact 5 outcomes requested: Free Property, Money, Nothing, Sent Back to Start, Fine/Debt
-    const SLOT_OUTCOMES = [
-        { id: 'money_small',   type: 'money',         weight: 20, amount: 150, reels: ['💵', '💵', '🪙'], label: 'Cash Payout +$150' },
-        { id: 'money_big',     type: 'money',         weight: 10, amount: 300, reels: ['💰', '💰', '💰'], label: 'JACKPOT +$300!' },
-        { id: 'free_property', type: 'free_property', weight: 18, amount: 0,   reels: ['🏠', '🏠', '🏠'], label: 'FREE PROPERTY!' },
-        { id: 'nothing',       type: 'nothing',       weight: 18, amount: 0,   reels: ['💨', '🍋', '🍒'], label: 'Nothing… Bust!' },
-        { id: 'back_to_start', type: 'back_to_start', weight: 12, amount: 0,   reels: ['⏪', '⏪', '🏁'], label: 'Sent Back to START!' },
-        { id: 'fine_small',    type: 'fine',          weight: 14, amount: 150, reels: ['🚨', '🚨', '💸'], label: 'FINE! $150 Due' },
-        { id: 'fine_heavy',    type: 'fine',          weight: 8,  amount: 300, reels: ['💀', '🚨', '💸'], label: 'HEAVY FINE! $300 Due' }
+    // Holdable Power Cards granted when a Power Card tile rolls "power_card"
+    const HOLDABLE_POWER_CARDS = [
+        { type: 'shield',      name: 'DEBT SHIELD',  icon: '🛡️', passive: true,  desc: 'Auto-blocks the next Debt tile or Trespass fee you land on!' },
+        { type: 'cash_drop',   name: 'CASH DROP',    icon: '💰', passive: false, desc: 'Activate on your turn for +$250 instant cash!' },
+        { type: 'debt_eraser', name: 'DEBT ERASER',  icon: '✨', passive: false, desc: 'Erase $250 of your Debt (or +$150 cash if at $0 debt)!' },
+        { type: 'free_claim',  name: 'FREE DEED',    icon: '🏠', passive: false, desc: 'Claim any unowned property on the board for FREE!' },
+        { type: 'rent_boost',  name: 'RENT BOOST',   icon: '📈', passive: false, desc: 'Boost trespass fee +$100 on your best property (or +$150 cash)!' }
     ];
 
-    // UNO-inspired Chaos Card definitions
-    const CARD_CATALOG = [
-        { type: 'skip',      name: 'SKIP',         color: 'red',    icon: '🚫', needsTarget: false, desc: 'Skip the next player\'s turn!' },
-        { type: 'reverse',   name: 'REVERSE',      color: 'blue',   icon: '🔄', needsTarget: false, desc: 'Reverse turn order (or skip in 1v1)!' },
-        { type: 'fine_250',  name: '+$250 FINE',   color: 'red',    icon: '💣', needsTarget: true,  desc: 'Slap a rival with a $250 Fine (cash or debt)!' },
-        { type: 'debt_wipe', name: 'DEBT WIPE',    color: 'green',  icon: '🛡️', needsTarget: false, desc: 'Erase $250 of your own Debt (or +$100 if $0 debt)!' },
-        { type: 'swap',      name: 'SWAP SPOTS',   color: 'yellow', icon: '🔀', needsTarget: true,  desc: 'Swap tiles with any rival! If they land on your tile, they trespass!' },
-        { type: 'wild_tax',  name: 'WILD TAX',     color: 'wild',   icon: '🃏', needsTarget: false, desc: 'Every rival pays you $150 (unpaid turns into their Debt)!' },
-        { type: 'free_deed', name: 'FREE DEED',    color: 'wild',   icon: '🎟️', needsTarget: false, desc: 'Claim the unowned property you stand on for FREE (or +$150)!' }
+    // Power Card tile roll table: ONLY the 3 categories requested (Money, Free Property, Power Card)
+    const POWER_TILE_OUTCOMES = [
+        { id: 'money_200',     category: 'money',         weight: 28, amount: 200, icon: '💵', title: 'CASH BONUS +$200' },
+        { id: 'money_350',     category: 'money',         weight: 16, amount: 350, icon: '💰', title: 'BIG PAYDAY +$350!' },
+        { id: 'free_property', category: 'free_property', weight: 28, amount: 0,   icon: '🏠', title: 'FREE PROPERTY!' },
+        { id: 'power_card',    category: 'power_card',    weight: 28, amount: 0,   icon: '⚡', title: 'POWER CARD!' }
     ];
 
-    let cardUidSeq = 1;
+    let cardSeq = 1;
 
     function randomInt(maxExclusive) {
         if (maxExclusive <= 1) return 0;
@@ -117,22 +101,24 @@
         return Math.floor(Math.random() * maxExclusive);
     }
 
-    function pickWeightedSlot(rng) {
+    function pickWeightedPowerOutcome(rng) {
         const rand = typeof rng === 'function' ? rng : randomInt;
-        const totalWeight = SLOT_OUTCOMES.reduce((acc, o) => acc + o.weight, 0);
-        let roll = rand(totalWeight);
-        for (const outcome of SLOT_OUTCOMES) {
-            if (roll < outcome.weight) return outcome;
-            roll -= outcome.weight;
+        const total = POWER_TILE_OUTCOMES.reduce((sum, o) => sum + o.weight, 0);
+        let r = rand(total);
+        for (const o of POWER_TILE_OUTCOMES) {
+            if (r < o.weight) return o;
+            r -= o.weight;
         }
-        return SLOT_OUTCOMES[0];
+        return POWER_TILE_OUTCOMES[0];
     }
 
-    function drawCard(rng) {
+    function drawHoldablePowerCard(rng, forcedType) {
         const rand = typeof rng === 'function' ? rng : randomInt;
-        const def = CARD_CATALOG[rand(CARD_CATALOG.length)];
+        const def = forcedType
+            ? (HOLDABLE_POWER_CARDS.find((c) => c.type === forcedType) || HOLDABLE_POWER_CARDS[0])
+            : HOLDABLE_POWER_CARDS[rand(HOLDABLE_POWER_CARDS.length)];
         return {
-            uid: `c_${cardUidSeq++}_${rand(10000)}`,
+            uid: `pc_${cardSeq++}_${rand(10000)}`,
             ...def
         };
     }
@@ -141,29 +127,29 @@
         if (!Array.isArray(players) || players.length < 2 || players.length > 4) {
             throw new Error('Debt Spin requires between 2 and 4 players.');
         }
-        const rand = typeof rng === 'function' ? rng : randomInt;
-        const settings = {
-            debtLimit: (opts && Number(opts.debtLimit)) || DEBT_LIMIT,
-            turnTimeSec: (opts && [0, 20, 35, 60].includes(Number(opts.turnTimeSec))) ? Number(opts.turnTimeSec) : 0
-        };
+        const startingCash = (opts && Number.isFinite(Number(opts.startingCash)))
+            ? Number(opts.startingCash)
+            : STARTING_CASH;
+        const debtLimit = (opts && Number.isFinite(Number(opts.debtLimit)))
+            ? Number(opts.debtLimit)
+            : DEBT_LIMIT;
+        const turnTimeSec = (opts && [0, 20, 35, 60].includes(Number(opts.turnTimeSec)))
+            ? Number(opts.turnTimeSec)
+            : 0;
 
-        const roster = players.map((p, index) => {
-            const hand = [];
-            for (let i = 0; i < STARTING_HAND_SIZE; i++) hand.push(drawCard(rand));
-            return {
-                index,
-                id: String(p.id || `p${index}`),
-                name: String(p.name || `Player ${index + 1}`).trim().slice(0, 16) || `Player ${index + 1}`,
-                color: p.color || PLAYER_COLORS[index % PLAYER_COLORS.length],
-                isBot: !!p.isBot,
-                connected: p.connected !== false,
-                pos: 0,
-                cash: 0,   // Starts with NO money!
-                debt: 0,   // Once >= debtLimit (1000), eliminated!
-                eliminated: false,
-                hand
-            };
-        });
+        const roster = players.map((p, index) => ({
+            index,
+            id: String(p.id || `p${index}`),
+            name: String(p.name || `Player ${index + 1}`).trim().slice(0, 16) || `Player ${index + 1}`,
+            color: p.color || PLAYER_COLORS[index % PLAYER_COLORS.length],
+            isBot: !!p.isBot,
+            connected: p.connected !== false,
+            pos: 0,
+            cash: startingCash, // Players start with money!
+            debt: 0,
+            eliminated: false,
+            powerCards: []
+        }));
 
         const properties = {};
         for (const tile of BOARD_TILES) {
@@ -175,29 +161,26 @@
             }
         }
 
-        const game = {
-            settings,
+        return {
+            settings: { startingCash, debtLimit, turnTimeSec },
             players: roster,
             properties,
-            direction: 1, // 1 = clockwise, -1 = counter-clockwise (UNO Reverse!)
             currentTurn: 0,
-            skipNext: false,
-            phase: 'roll', // 'roll' | 'spin' | 'resolve_debt' | 'action' | 'finished'
-            cardPlayedThisTurn: false,
+            phase: 'roll', // 'roll' | 'pick_property' | 'action' | 'finished'
             lastDice: null,
-            lastSlot: null,
-            pendingDebt: null, // { amount, reason, toPlayerIndex } when player can choose Pay Cash vs Accumulate Debt
+            lastMove: null,      // { seq, playerIndex, fromPos, steps, toPos }
+            lastPowerDraw: null, // { seq, category, icon, title, detail }
+            moveSeq: 0,
+            powerSeq: 0,
             winnerIndex: null,
             turnNumber: 1,
             turnStartedAt: Date.now(),
             log: [
-                { id: 1, text: `Game started! Everyone starts with $0. First to hit $${settings.debtLimit} Debt loses!`, kind: 'info' }
+                { id: 1, text: `Match started! Everyone begins with $${startingCash}. Hit $${debtLimit} Debt and you're out!`, kind: 'info' }
             ],
             nextLogId: 2,
             _rng: rng || null
         };
-
-        return game;
     }
 
     function pushLog(game, text, kind) {
@@ -213,9 +196,19 @@
         return BOARD_TILES[((index % BOARD_TILES.length) + BOARD_TILES.length) % BOARD_TILES.length];
     }
 
+    function getUnownedPropertyIndices(game) {
+        const list = [];
+        for (const tile of BOARD_TILES) {
+            if (tile.type === 'property' && game.properties[tile.index].ownerIndex === null) {
+                list.push(tile.index);
+            }
+        }
+        return list;
+    }
+
     /**
-     * Calculate trespassing fine for an owned property tile.
-     * Owning extra properties in the same color district boosts fine by +$50 each!
+     * Trespass fee for an owned property.
+     * Owning extra properties of the same color boosts fee by +$50 each.
      */
     function getTrespassFine(game, tileIndex) {
         const tile = getTile(tileIndex);
@@ -223,21 +216,19 @@
         const prop = game.properties[tileIndex];
         if (!prop || prop.ownerIndex === null) return tile.fine;
         const ownerIdx = prop.ownerIndex;
-        let sameColorCount = 0;
+        let sameColor = 0;
         for (const t of BOARD_TILES) {
             if (t.type === 'property' && t.color === tile.color) {
-                if (game.properties[t.index].ownerIndex === ownerIdx) sameColorCount++;
+                if (game.properties[t.index].ownerIndex === ownerIdx) sameColor++;
             }
         }
-        const setBonus = Math.max(0, sameColorCount - 1) * 50;
-        return tile.fine + setBonus + (prop.bonusFine || 0);
+        return tile.fine + Math.max(0, sameColor - 1) * 50 + (prop.bonusFine || 0);
     }
 
     function eliminatePlayer(game, playerIndex, reason) {
         const p = game.players[playerIndex];
         if (!p || p.eliminated) return;
         p.eliminated = true;
-        // Release all owned properties back to unowned
         for (const key of Object.keys(game.properties)) {
             if (game.properties[key].ownerIndex === playerIndex) {
                 game.properties[key].ownerIndex = null;
@@ -249,37 +240,48 @@
         const survivors = alivePlayers(game);
         if (survivors.length <= 1) {
             game.phase = 'finished';
-            game.pendingDebt = null;
             game.winnerIndex = survivors.length === 1 ? survivors[0].index : null;
             if (survivors.length === 1) {
-                pushLog(game, `🏆 ${survivors[0].name} is the last survivor and WINS Debt Spin!`, 'win');
+                pushLog(game, `🏆 ${survivors[0].name} is the last survivor and WINS!`, 'win');
             }
         }
     }
 
     /**
-     * Charge a player immediately (cash first, any unpaid remainder accumulates as Debt).
-     * Used for mandatory trespass fines & opponent UNO card attacks.
+     * Charge a player on landing (Debt tile or Owned Property).
+     * Automatically checks passive Debt Shield first!
+     * Otherwise pays from cash first; any unpaid remainder accumulates as Debt.
      */
-    function applyMandatoryCharge(game, payerIndex, amount, toPlayerIndex, reason) {
+    function applyLandingCharge(game, payerIndex, amount, toPlayerIndex, reason) {
         const payer = game.players[payerIndex];
-        if (!payer || payer.eliminated) return { paidCash: 0, addedDebt: 0, eliminated: false };
+        if (!payer || payer.eliminated) return { blocked: false, paidCash: 0, addedDebt: 0, eliminated: false };
+
+        // Check for passive Debt Shield power card!
+        const shieldIdx = payer.powerCards.findIndex((c) => c.type === 'shield');
+        if (shieldIdx >= 0) {
+            payer.powerCards.splice(shieldIdx, 1);
+            pushLog(game, `🛡️ ${payer.name}'s DEBT SHIELD blocked $${amount} from ${reason}!`, 'good');
+            return { blocked: true, paidCash: 0, addedDebt: 0, eliminated: false };
+        }
 
         const paidCash = Math.min(payer.cash, amount);
         const addedDebt = amount - paidCash;
         payer.cash -= paidCash;
         payer.debt += addedDebt;
 
-        if (toPlayerIndex !== null && toPlayerIndex !== undefined && game.players[toPlayerIndex] && !game.players[toPlayerIndex].eliminated) {
-            game.players[toPlayerIndex].cash += amount;
+        if (toPlayerIndex !== null && toPlayerIndex !== undefined) {
+            const owner = game.players[toPlayerIndex];
+            if (owner && !owner.eliminated) {
+                owner.cash += amount;
+            }
         }
 
         if (addedDebt > 0 && paidCash > 0) {
             pushLog(game, `💸 ${payer.name} paid $${paidCash} cash + $${addedDebt} Debt for ${reason} (Debt: $${payer.debt})`, 'warn');
         } else if (addedDebt > 0) {
-            pushLog(game, `📈 ${payer.name} couldn't pay $${amount} for ${reason} — +$${addedDebt} Debt! (Debt: $${payer.debt})`, 'warn');
+            pushLog(game, `📈 ${payer.name} couldn't pay $${amount} for ${reason} → +$${addedDebt} Debt! (Debt: $${payer.debt})`, 'warn');
         } else {
-            pushLog(game, `💵 ${payer.name} paid $${paidCash} cash for ${reason}.`, 'info');
+            pushLog(game, `💵 ${payer.name} paid $${paidCash} for ${reason}.`, 'info');
         }
 
         let eliminated = false;
@@ -287,98 +289,87 @@
             eliminatePlayer(game, payerIndex, reason);
             eliminated = true;
         }
-        return { paidCash, addedDebt, eliminated };
+        return { blocked: false, paidCash, addedDebt, eliminated };
     }
 
-    function nextAliveTurn(game, steps) {
+    function nextAliveTurn(game) {
         const count = game.players.length;
         let idx = game.currentTurn;
-        let remaining = steps || 1;
-        for (let safety = 0; safety < count * 3; safety++) {
-            idx = (idx + game.direction + count) % count;
-            if (!game.players[idx].eliminated) {
-                remaining--;
-                if (remaining <= 0) return idx;
-            }
+        for (let i = 0; i < count; i++) {
+            idx = (idx + 1) % count;
+            if (!game.players[idx].eliminated) return idx;
         }
         return idx;
     }
 
     function advanceTurn(game) {
         if (game.phase === 'finished') return;
-        const steps = game.skipNext ? 2 : 1;
-        if (game.skipNext) {
-            const skippedIdx = nextAliveTurn(game, 1);
-            pushLog(game, `🚫 ${game.players[skippedIdx].name}'s turn was SKIPPED!`, 'card');
-            game.skipNext = false;
-        }
-        game.currentTurn = nextAliveTurn(game, steps);
+        game.currentTurn = nextAliveTurn(game);
         game.phase = 'roll';
-        game.cardPlayedThisTurn = false;
-        game.pendingDebt = null;
         game.lastDice = null;
         game.turnNumber += 1;
         game.turnStartedAt = Date.now();
-
-        // Give active player a free UNO Chaos Card every 2nd round if hand has room
-        const active = game.players[game.currentTurn];
-        if (active && !active.eliminated && active.hand.length < MAX_HAND && game.turnNumber % game.players.length === 0) {
-            active.hand.push(drawCard(game._rng));
-        }
-    }
-
-    function handleLandingEffects(game, playerIndex, passedStart) {
-        const p = game.players[playerIndex];
-        const tile = getTile(p.pos);
-
-        if (passedStart) {
-            p.cash += PASS_START_BONUS;
-            pushLog(game, `🏁 ${p.name} passed START and collected +$${PASS_START_BONUS}!`, 'good');
-        }
-
-        if (tile.type === 'property') {
-            const prop = game.properties[tile.index];
-            if (prop.ownerIndex !== null && prop.ownerIndex !== playerIndex) {
-                const owner = game.players[prop.ownerIndex];
-                const fee = getTrespassFine(game, tile.index);
-                pushLog(game, `🚧 TRESPASSING! ${p.name} landed on ${owner.name}'s ${tile.name} ($${fee} fee)!`, 'warn');
-                const charge = applyMandatoryCharge(game, playerIndex, fee, prop.ownerIndex, `trespassing on ${tile.name}`);
-                return { landed: 'trespass', fee, ownerIndex: prop.ownerIndex, eliminated: charge.eliminated };
-            }
-            return { landed: prop.ownerIndex === playerIndex ? 'own_property' : 'unowned_property' };
-        }
-
-        if (tile.type === 'action') {
-            if (p.hand.length < MAX_HAND) {
-                const card = drawCard(game._rng);
-                p.hand.push(card);
-                pushLog(game, `🃏 ${p.name} landed on CHAOS DRAW and drew a Chaos Card!`, 'card');
-            } else {
-                p.cash += 100;
-                pushLog(game, `🃏 ${p.name}'s hand is full — collected +$100 instead!`, 'good');
-            }
-            return { landed: 'action' };
-        }
-
-        if (tile.type === 'bonus') {
-            p.cash += 100;
-            if (p.hand.length < MAX_HAND) p.hand.push(drawCard(game._rng));
-            pushLog(game, `🎁 ${p.name} landed on BONUS! +$100 cash & drew a Chaos Card!`, 'good');
-            return { landed: 'bonus' };
-        }
-
-        if (tile.type === 'shark') {
-            const charge = applyMandatoryCharge(game, playerIndex, tile.fine, null, 'Debt Shark corner');
-            return { landed: 'shark', fee: tile.fine, eliminated: charge.eliminated };
-        }
-
-        return { landed: 'start' };
     }
 
     /**
-     * Step 1: Roll 1d6 and move around the board.
+     * Resolve landing on a Power Card tile:
+     * Gives 1 of 3 rewards: Free Property, Money, or a Holdable Power Card.
      */
-    function rollDice(game, playerIndex, forcedRoll) {
+    function triggerPowerCardTile(game, playerIndex, forcedPowerOutcomeId, forcedHoldableType) {
+        const p = game.players[playerIndex];
+        const outcome = forcedPowerOutcomeId
+            ? (POWER_TILE_OUTCOMES.find((o) => o.id === forcedPowerOutcomeId) || POWER_TILE_OUTCOMES[0])
+            : pickWeightedPowerOutcome(game._rng);
+
+        let detail = '';
+        let nextPhase = 'action';
+
+        if (outcome.category === 'money') {
+            p.cash += outcome.amount;
+            detail = `${p.name} drew ${outcome.title}!`;
+            pushLog(game, `⚡💰 ${detail}`, 'good');
+        } else if (outcome.category === 'free_property') {
+            const unowned = getUnownedPropertyIndices(game);
+            if (unowned.length > 0) {
+                nextPhase = 'pick_property';
+                detail = `${p.name} drew FREE PROPERTY! Pick any unowned tile on the board for $0!`;
+                pushLog(game, `⚡🏠 ${detail}`, 'good');
+            } else {
+                p.cash += 250;
+                detail = `${p.name} drew FREE PROPERTY (all owned) → +$250 Cash instead!`;
+                pushLog(game, `⚡💰 ${detail}`, 'good');
+            }
+        } else {
+            // Grant a holdable Power Card!
+            const card = drawHoldablePowerCard(game._rng, forcedHoldableType);
+            if (p.powerCards.length < MAX_POWER_CARDS) {
+                p.powerCards.push(card);
+                detail = `${p.name} received a ${card.icon} ${card.name} Power Card!`;
+                pushLog(game, `⚡🃏 ${detail}`, 'card');
+            } else {
+                p.cash += 200;
+                detail = `${p.name}'s Power tray is full → +$200 Cash instead!`;
+                pushLog(game, `⚡💵 ${detail}`, 'good');
+            }
+        }
+
+        game.powerSeq += 1;
+        game.lastPowerDraw = {
+            seq: game.powerSeq,
+            category: outcome.category,
+            icon: outcome.icon,
+            title: outcome.title,
+            detail
+        };
+        game.phase = nextPhase;
+        return game.lastPowerDraw;
+    }
+
+    /**
+     * Roll 1d6, walk to the destination tile, and resolve ONLY the landed tile!
+     * Never charges debt or rent for tiles walked past.
+     */
+    function rollDice(game, playerIndex, forcedRoll, forcedPowerOutcomeId, forcedHoldableType) {
         if (!game || game.phase !== 'roll') return { ok: false, error: 'Cannot roll right now.' };
         if (playerIndex !== game.currentTurn) return { ok: false, error: 'Not your turn.' };
         const p = game.players[playerIndex];
@@ -386,154 +377,78 @@
 
         const rand = game._rng || randomInt;
         const steps = Number.isInteger(forcedRoll) ? forcedRoll : (rand(6) + 1);
-        const oldPos = p.pos;
-        const newPos = (oldPos + steps) % BOARD_TILES.length;
-        const passedStart = (oldPos + steps) >= BOARD_TILES.length;
+        const fromPos = p.pos;
+        const toPos = (fromPos + steps) % BOARD_TILES.length;
 
-        p.pos = newPos;
+        p.pos = toPos;
         game.lastDice = steps;
-
-        const tile = getTile(newPos);
-        pushLog(game, `🎲 ${p.name} rolled a ${steps} and landed on ${tile.name}.`, 'info');
-
-        const landing = handleLandingEffects(game, playerIndex, passedStart);
-
-        if (game.phase === 'finished') {
-            return { ok: true, dice: steps, pos: newPos, landing };
-        }
-
-        if (landing.eliminated) {
-            advanceTurn(game);
-            return { ok: true, dice: steps, pos: newPos, landing };
-        }
-
-        game.phase = 'spin';
-        return { ok: true, dice: steps, pos: newPos, landing };
-    }
-
-    /**
-     * Step 2: Spin the Slot Machine!
-     */
-    function spinSlot(game, playerIndex, forcedOutcomeId) {
-        if (!game || game.phase !== 'spin') return { ok: false, error: 'Not in slot-spin phase.' };
-        if (playerIndex !== game.currentTurn) return { ok: false, error: 'Not your turn.' };
-        const p = game.players[playerIndex];
-        if (!p || p.eliminated) return { ok: false, error: 'Player eliminated.' };
-
-        const outcome = forcedOutcomeId
-            ? (SLOT_OUTCOMES.find((o) => o.id === forcedOutcomeId) || SLOT_OUTCOMES[0])
-            : pickWeightedSlot(game._rng);
-
-        let detail = outcome.label;
-
-        if (outcome.type === 'money') {
-            p.cash += outcome.amount;
-            detail = `${p.name} spun ${outcome.label}!`;
-            pushLog(game, `🎰 ${detail}`, 'good');
-            game.phase = 'action';
-        } else if (outcome.type === 'nothing') {
-            detail = `${p.name} spun NOTHING — total bust!`;
-            pushLog(game, `🎰 ${detail}`, 'info');
-            game.phase = 'action';
-        } else if (outcome.type === 'back_to_start') {
-            p.pos = 0;
-            detail = `${p.name} spun BACK TO START! Zapped to tile 0!`;
-            pushLog(game, `🎰 ${detail}`, 'warn');
-            game.phase = 'action';
-        } else if (outcome.type === 'free_property') {
-            const tile = getTile(p.pos);
-            if (tile.type === 'property') {
-                const prop = game.properties[tile.index];
-                if (prop.ownerIndex === null) {
-                    prop.ownerIndex = playerIndex;
-                    detail = `${p.name} spun FREE PROPERTY and claimed ${tile.name} for $0!`;
-                    pushLog(game, `🎰🏠 ${detail}`, 'good');
-                } else if (prop.ownerIndex === playerIndex) {
-                    prop.bonusFine += 75;
-                    detail = `${p.name} spun FREE PROPERTY on their own ${tile.name} — Trespass Fee boosted +$75!`;
-                    pushLog(game, `🎰🏠 ${detail}`, 'good');
-                } else {
-                    p.cash += 150;
-                    detail = `${p.name} spun FREE PROPERTY (tile already owned) — got +$150 rebate!`;
-                    pushLog(game, `🎰💵 ${detail}`, 'good');
-                }
-            } else {
-                p.cash += 150;
-                detail = `${p.name} spun FREE PROPERTY on a corner — got +$150 bonus cash!`;
-                pushLog(game, `🎰💵 ${detail}`, 'good');
-            }
-            game.phase = 'action';
-        } else if (outcome.type === 'fine') {
-            detail = `${p.name} spun ${outcome.label}!`;
-            pushLog(game, `🎰🚨 ${detail}`, 'warn');
-            // If player has cash > 0, let them choose: Pay Cash vs Accumulate Debt!
-            // If player has $0 cash, debt accumulates immediately!
-            if (p.cash > 0) {
-                game.pendingDebt = {
-                    amount: outcome.amount,
-                    reason: outcome.label,
-                    toPlayerIndex: null
-                };
-                game.phase = 'resolve_debt';
-            } else {
-                p.debt += outcome.amount;
-                pushLog(game, `📈 ${p.name} has $0 cash — +$${outcome.amount} Debt accumulated! (Debt: $${p.debt})`, 'warn');
-                if (p.debt >= game.settings.debtLimit) {
-                    eliminatePlayer(game, playerIndex, outcome.label);
-                    if (game.phase !== 'finished') advanceTurn(game);
-                } else {
-                    game.phase = 'action';
-                }
-            }
-        }
-
-        game.lastSlot = {
-            id: outcome.id,
-            type: outcome.type,
-            amount: outcome.amount,
-            reels: outcome.reels,
-            label: outcome.label,
-            detail,
-            spinSeq: (game.lastSlot ? game.lastSlot.spinSeq : 0) + 1
+        game.moveSeq += 1;
+        game.lastMove = {
+            seq: game.moveSeq,
+            playerIndex,
+            fromPos,
+            steps,
+            toPos
         };
 
-        return { ok: true, slot: game.lastSlot };
+        const tile = getTile(toPos);
+        pushLog(game, `🎲 ${p.name} rolled a ${steps} and landed on ${tile.name}.`, 'info');
+
+        let landing = { type: tile.type };
+
+        if (tile.type === 'power') {
+            const draw = triggerPowerCardTile(game, playerIndex, forcedPowerOutcomeId, forcedHoldableType);
+            landing = { type: 'power', draw };
+        } else if (tile.type === 'debt') {
+            const charge = applyLandingCharge(game, playerIndex, tile.fine, null, tile.name);
+            landing = { type: 'debt', fine: tile.fine, ...charge };
+            if (game.phase !== 'finished') {
+                if (charge.eliminated) advanceTurn(game);
+                else game.phase = 'action';
+            }
+        } else if (tile.type === 'property') {
+            const prop = game.properties[tile.index];
+            if (prop.ownerIndex !== null && prop.ownerIndex !== playerIndex) {
+                const owner = game.players[prop.ownerIndex];
+                const fee = getTrespassFine(game, tile.index);
+                pushLog(game, `🚧 ${p.name} landed on ${owner.name}'s ${tile.name} ($${fee} trespass fee)!`, 'warn');
+                const charge = applyLandingCharge(game, playerIndex, fee, prop.ownerIndex, `trespassing on ${tile.name}`);
+                landing = { type: 'trespass', fee, ownerIndex: prop.ownerIndex, ...charge };
+                if (game.phase !== 'finished') {
+                    if (charge.eliminated) advanceTurn(game);
+                    else game.phase = 'action';
+                }
+            } else {
+                landing = { type: prop.ownerIndex === playerIndex ? 'own_property' : 'unowned_property' };
+                game.phase = 'action';
+            }
+        } else {
+            // START tile (safe)
+            game.phase = 'action';
+        }
+
+        return { ok: true, dice: steps, fromPos, toPos, landing };
     }
 
     /**
-     * Resolve a slot-machine Fine when player has cash:
-     * choice = 'pay' (pays as much cash as possible, remainder -> debt)
-     *        | 'debt' (keeps cash, puts entire fine onto Debt meter!)
+     * Claim any unowned property on the board during 'pick_property' phase (from Free Property Power Card).
      */
-    function resolvePendingDebt(game, playerIndex, choice) {
-        if (!game || game.phase !== 'resolve_debt' || !game.pendingDebt) {
-            return { ok: false, error: 'No pending fine to resolve.' };
+    function claimFreeProperty(game, playerIndex, tileIndex) {
+        if (!game || game.phase !== 'pick_property') {
+            return { ok: false, error: 'Not currently picking a free property.' };
         }
         if (playerIndex !== game.currentTurn) return { ok: false, error: 'Not your turn.' };
+        const idx = Number(tileIndex);
+        const tile = BOARD_TILES[idx];
+        if (!tile || tile.type !== 'property') return { ok: false, error: 'Pick a property tile.' };
+        const prop = game.properties[idx];
+        if (!prop || prop.ownerIndex !== null) return { ok: false, error: 'That property is already owned.' };
 
+        prop.ownerIndex = playerIndex;
         const p = game.players[playerIndex];
-        const { amount, reason } = game.pendingDebt;
-        game.pendingDebt = null;
-
-        if (choice === 'pay') {
-            const charge = applyMandatoryCharge(game, playerIndex, amount, null, reason);
-            if (game.phase === 'finished') return { ok: true };
-            if (charge.eliminated) {
-                advanceTurn(game);
-                return { ok: true };
-            }
-        } else {
-            p.debt += amount;
-            pushLog(game, `📈 ${p.name} deferred $${amount} onto Debt! (Debt: $${p.debt})`, 'warn');
-            if (p.debt >= game.settings.debtLimit) {
-                eliminatePlayer(game, playerIndex, reason);
-                if (game.phase !== 'finished') advanceTurn(game);
-                return { ok: true };
-            }
-        }
-
+        pushLog(game, `🏠✨ ${p.name} claimed ${tile.name} for FREE! (Trespass fee: $${getTrespassFine(game, idx)})`, 'good');
         game.phase = 'action';
-        return { ok: true };
+        return { ok: true, tileIndex: idx };
     }
 
     /**
@@ -546,8 +461,8 @@
         const tile = getTile(p.pos);
         if (tile.type !== 'property') return { ok: false, error: 'Not on a property tile.' };
         const prop = game.properties[tile.index];
-        if (prop.ownerIndex !== null) return { ok: false, error: 'Property is already owned.' };
-        if (p.cash < tile.price) return { ok: false, error: `Need $${tile.price} cash to buy ${tile.name}.` };
+        if (prop.ownerIndex !== null) return { ok: false, error: 'Already owned.' };
+        if (p.cash < tile.price) return { ok: false, error: `Need $${tile.price} cash.` };
 
         p.cash -= tile.price;
         prop.ownerIndex = playerIndex;
@@ -556,7 +471,7 @@
     }
 
     /**
-     * Pay down accumulated Debt using cash (optional amount; defaults to max affordable).
+     * Pay down accumulated Debt using cash.
      */
     function payDownDebt(game, playerIndex, requestedAmount) {
         if (!game || (game.phase !== 'action' && game.phase !== 'roll')) {
@@ -564,126 +479,95 @@
         }
         if (playerIndex !== game.currentTurn) return { ok: false, error: 'Not your turn.' };
         const p = game.players[playerIndex];
-        if (p.debt <= 0) return { ok: false, error: 'You have no debt!' };
-        if (p.cash <= 0) return { ok: false, error: 'No cash available to pay debt.' };
+        if (p.debt <= 0) return { ok: false, error: 'You have $0 debt.' };
+        if (p.cash <= 0) return { ok: false, error: 'No cash to pay debt.' };
 
         const maxPay = Math.min(p.cash, p.debt);
         const amt = requestedAmount ? Math.min(maxPay, Math.max(1, Math.floor(Number(requestedAmount)))) : maxPay;
         p.cash -= amt;
         p.debt -= amt;
-        pushLog(game, `✅ ${p.name} paid off $${amt} of Debt! (Remaining Debt: $${p.debt})`, 'good');
+        pushLog(game, `✅ ${p.name} paid off $${amt} of Debt! (Debt: $${p.debt})`, 'good');
         return { ok: true, paid: amt };
     }
 
     /**
-     * Play one of your UNO Chaos Cards during 'roll' or 'action' phase.
+     * Activate a holdable Power Card from your Power tray.
      */
-    function playCard(game, playerIndex, cardUid, targetPlayerIndex) {
-        if (!game || (game.phase !== 'action' && game.phase !== 'roll')) {
-            return { ok: false, error: 'Cannot play a card right now.' };
+    function usePowerCard(game, playerIndex, cardUid) {
+        if (!game || (game.phase !== 'roll' && game.phase !== 'action')) {
+            return { ok: false, error: 'Cannot use a Power Card right now.' };
         }
         if (playerIndex !== game.currentTurn) return { ok: false, error: 'Not your turn.' };
-        if (game.cardPlayedThisTurn) return { ok: false, error: 'Only 1 Chaos Card per turn.' };
-
         const p = game.players[playerIndex];
-        const cardIdx = p.hand.findIndex((c) => c.uid === cardUid);
-        if (cardIdx < 0) return { ok: false, error: 'Card not found in your hand.' };
-        const card = p.hand[cardIdx];
+        const cIdx = p.powerCards.findIndex((c) => c.uid === cardUid);
+        if (cIdx < 0) return { ok: false, error: 'Power Card not found.' };
+        const card = p.powerCards[cIdx];
+        if (card.passive) return { ok: false, error: `${card.name} triggers automatically when you hit a fine!` };
 
-        if (card.needsTarget) {
-            const target = game.players[targetPlayerIndex];
-            if (!target || target.eliminated || target.index === playerIndex) {
-                return { ok: false, error: 'Pick a valid active opponent.' };
-            }
-        }
+        p.powerCards.splice(cIdx, 1);
 
-        // Remove card from hand & mark played
-        p.hand.splice(cardIdx, 1);
-        game.cardPlayedThisTurn = true;
-
-        if (card.type === 'skip') {
-            game.skipNext = true;
-            pushLog(game, `🚫 ${p.name} played SKIP! Next player loses their turn!`, 'card');
-        } else if (card.type === 'reverse') {
-            if (alivePlayers(game).length === 2) {
-                game.skipNext = true;
-                pushLog(game, `🔄 ${p.name} played REVERSE (1v1 = Skip)!`, 'card');
-            } else {
-                game.direction *= -1;
-                pushLog(game, `🔄 ${p.name} played REVERSE! Turn order flipped!`, 'card');
-            }
-        } else if (card.type === 'fine_250') {
-            const target = game.players[targetPlayerIndex];
-            pushLog(game, `💣 ${p.name} hit ${target.name} with +$250 FINE!`, 'card');
-            applyMandatoryCharge(game, targetPlayerIndex, 250, null, `${p.name}'s +$250 Fine card`);
-        } else if (card.type === 'debt_wipe') {
+        if (card.type === 'cash_drop') {
+            p.cash += 250;
+            pushLog(game, `⚡💰 ${p.name} activated CASH DROP for +$250 cash!`, 'good');
+        } else if (card.type === 'debt_eraser') {
             if (p.debt > 0) {
                 const wiped = Math.min(250, p.debt);
                 p.debt -= wiped;
-                pushLog(game, `🛡️ ${p.name} played DEBT WIPE and erased $${wiped} of Debt!`, 'good');
-            } else {
-                p.cash += 100;
-                pushLog(game, `🛡️ ${p.name} played DEBT WIPE with $0 debt — gained +$100 cash!`, 'good');
-            }
-        } else if (card.type === 'swap') {
-            const target = game.players[targetPlayerIndex];
-            const tmpPos = p.pos;
-            p.pos = target.pos;
-            target.pos = tmpPos;
-            pushLog(game, `🔀 ${p.name} SWAPPED spots with ${target.name}!`, 'card');
-            // Check if target was dropped onto one of p's properties -> instant trespass!
-            const targetTile = getTile(target.pos);
-            if (targetTile.type === 'property' && game.properties[targetTile.index].ownerIndex === playerIndex) {
-                const fee = getTrespassFine(game, targetTile.index);
-                pushLog(game, `😈 ${target.name} was swapped onto ${p.name}'s ${targetTile.name} — TRESPASSING $${fee}!`, 'warn');
-                applyMandatoryCharge(game, targetPlayerIndex, fee, playerIndex, `swap-trespassing on ${targetTile.name}`);
-            }
-        } else if (card.type === 'wild_tax') {
-            pushLog(game, `🃏 ${p.name} played WILD TAX! Every rival owes $150!`, 'card');
-            for (const other of game.players) {
-                if (other.index !== playerIndex && !other.eliminated) {
-                    applyMandatoryCharge(game, other.index, 150, playerIndex, `${p.name}'s Wild Tax`);
-                    if (game.phase === 'finished') break;
-                }
-            }
-        } else if (card.type === 'free_deed') {
-            const tile = getTile(p.pos);
-            if (tile.type === 'property' && game.properties[tile.index].ownerIndex === null) {
-                game.properties[tile.index].ownerIndex = playerIndex;
-                pushLog(game, `🎟️ ${p.name} used FREE DEED to claim ${tile.name} for FREE!`, 'good');
+                pushLog(game, `⚡✨ ${p.name} activated DEBT ERASER and cleared $${wiped} Debt!`, 'good');
             } else {
                 p.cash += 150;
-                pushLog(game, `🎟️ ${p.name} cashed in FREE DEED for +$150!`, 'good');
+                pushLog(game, `⚡✨ ${p.name} activated DEBT ERASER at $0 debt → +$150 cash!`, 'good');
+            }
+        } else if (card.type === 'free_claim') {
+            const unowned = getUnownedPropertyIndices(game);
+            if (unowned.length > 0) {
+                game.phase = 'pick_property';
+                pushLog(game, `⚡🏠 ${p.name} activated FREE DEED — pick any unowned property!`, 'card');
+            } else {
+                p.cash += 250;
+                pushLog(game, `⚡🏠 ${p.name} cashed in FREE DEED (all owned) → +$250!`, 'good');
+            }
+        } else if (card.type === 'rent_boost') {
+            const owned = Object.entries(game.properties)
+                .filter(([, pr]) => pr.ownerIndex === playerIndex)
+                .map(([k]) => Number(k));
+            if (owned.length > 0) {
+                // Boost highest base-fine property owned
+                owned.sort((a, b) => getTrespassFine(game, b) - getTrespassFine(game, a));
+                const bestIdx = owned[0];
+                game.properties[bestIdx].bonusFine += 100;
+                const t = getTile(bestIdx);
+                pushLog(game, `⚡📈 ${p.name} boosted ${t.name}'s Trespass Fee by +$100 (now $${getTrespassFine(game, bestIdx)})!`, 'good');
+            } else {
+                p.cash += 150;
+                pushLog(game, `⚡📈 ${p.name} cashed in RENT BOOST (no properties yet) → +$150!`, 'good');
             }
         }
 
         return { ok: true, card };
     }
 
-    /**
-     * End the active player's turn during 'action' phase.
-     */
     function endTurn(game, playerIndex) {
-        if (!game || game.phase !== 'action') return { ok: false, error: 'Finish rolling and spinning first.' };
+        if (!game || game.phase !== 'action') return { ok: false, error: 'Finish your turn actions first.' };
         if (playerIndex !== game.currentTurn) return { ok: false, error: 'Not your turn.' };
         advanceTurn(game);
         return { ok: true, currentTurn: game.currentTurn };
     }
 
-    /**
-     * Force-complete an AFK/disconnected turn on timer expiry.
-     */
     function autoAdvanceTurn(game) {
         if (!game || game.phase === 'finished') return;
         const idx = game.currentTurn;
         if (game.phase === 'roll') rollDice(game, idx);
-        if (game.phase === 'spin') spinSlot(game, idx);
-        if (game.phase === 'resolve_debt') resolvePendingDebt(game, idx, 'pay');
+        if (game.phase === 'pick_property') {
+            const unowned = getUnownedPropertyIndices(game);
+            if (unowned.length > 0) claimFreeProperty(game, idx, unowned[0]);
+            else game.phase = 'action';
+        }
         if (game.phase === 'action') endTurn(game, idx);
     }
 
     /**
-     * Simple smart bot decision for the current phase.
+     * Execute one step for an AI bot player.
      */
     function runBotStep(game) {
         if (!game || game.phase === 'finished') return { ok: false };
@@ -694,42 +578,34 @@
         if (game.phase === 'roll') {
             return { action: 'roll', res: rollDice(game, idx) };
         }
-        if (game.phase === 'spin') {
-            return { action: 'spin', res: spinSlot(game, idx) };
-        }
-        if (game.phase === 'resolve_debt') {
-            // Pay with cash if debt would reach danger zone (>= 600), else pay if affordable
-            const choice = (p.debt + game.pendingDebt.amount >= 600 || p.cash >= game.pendingDebt.amount) ? 'pay' : 'debt';
-            return { action: 'resolve_debt', res: resolvePendingDebt(game, idx, choice) };
+        if (game.phase === 'pick_property') {
+            const unowned = getUnownedPropertyIndices(game);
+            if (unowned.length > 0) {
+                unowned.sort((a, b) => getTile(b).fine - getTile(a).fine);
+                return { action: 'pick_property', res: claimFreeProperty(game, idx, unowned[0]) };
+            }
+            game.phase = 'action';
+            return { action: 'pick_property', res: { ok: true } };
         }
         if (game.phase === 'action') {
-            // 1. Pay down debt if in danger (>= 500)
-            if (p.debt >= 500 && p.cash > 0) {
-                payDownDebt(game, idx);
-            }
-            // 2. Play a helpful Chaos Card if not played yet
-            if (!game.cardPlayedThisTurn && p.hand.length > 0) {
-                const rivals = game.players.filter((o) => o.index !== idx && !o.eliminated);
-                const topThreat = rivals.slice().sort((a, b) => b.debt - a.debt)[0];
-                const tile = getTile(p.pos);
-
-                const freeDeed = p.hand.find((c) => c.type === 'free_deed' && tile.type === 'property' && game.properties[tile.index].ownerIndex === null);
-                const debtWipe = p.debt >= 200 ? p.hand.find((c) => c.type === 'debt_wipe') : null;
-                const attack = topThreat ? p.hand.find((c) => c.type === 'fine_250' || c.type === 'wild_tax') : null;
-                const disruption = p.hand.find((c) => c.type === 'skip' || c.type === 'reverse');
-
-                const pick = freeDeed || debtWipe || attack || disruption;
-                if (pick) {
-                    playCard(game, idx, pick.uid, pick.needsTarget && topThreat ? topThreat.index : undefined);
-                    if (game.phase === 'finished') return { action: 'card', res: { ok: true } };
+            // Use helpful non-passive power cards
+            const usable = p.powerCards.find((c) => !c.passive && (c.type !== 'debt_eraser' || p.debt >= 150));
+            if (usable) {
+                const res = usePowerCard(game, idx, usable.uid);
+                if (game.phase === 'pick_property') {
+                    return { action: 'power', res };
                 }
             }
-            // 3. Buy unowned property if affordable and debt is safe
+            // Pay down debt if in danger (>= 400)
+            if (p.debt >= 400 && p.cash > 0) {
+                payDownDebt(game, idx);
+            }
+            // Buy property if standing on unowned & affordable
             const tile = getTile(p.pos);
-            if (tile.type === 'property' && game.properties[tile.index].ownerIndex === null && p.cash >= tile.price && p.debt <= 600) {
+            if (tile.type === 'property' && game.properties[tile.index].ownerIndex === null && p.cash >= tile.price && p.debt <= 550) {
                 buyCurrentProperty(game, idx);
             }
-            // 4. Pay remaining debt if extra cash left
+            // Pay leftover debt with spare cash
             if (p.debt > 0 && p.cash >= 100) {
                 payDownDebt(game, idx);
             }
@@ -738,10 +614,6 @@
         return { ok: false };
     }
 
-    /**
-     * Build sanitized snapshot for a specific viewer (`viewerId` sees their own hand; others see card count).
-     * Pass `viewerId = null` in local Pass & Play to show the active human's hand.
-     */
     function getSnapshotForViewer(game, viewerId) {
         if (!game) return null;
         const propsOut = {};
@@ -756,21 +628,18 @@
         }
         return {
             settings: { ...game.settings },
-            direction: game.direction,
             currentTurn: game.currentTurn,
-            skipNext: game.skipNext,
             phase: game.phase,
-            cardPlayedThisTurn: game.cardPlayedThisTurn,
             lastDice: game.lastDice,
-            lastSlot: game.lastSlot ? { ...game.lastSlot } : null,
-            pendingDebt: game.pendingDebt ? { ...game.pendingDebt } : null,
+            lastMove: game.lastMove ? { ...game.lastMove } : null,
+            lastPowerDraw: game.lastPowerDraw ? { ...game.lastPowerDraw } : null,
             winnerIndex: game.winnerIndex,
             turnNumber: game.turnNumber,
             turnStartedAt: game.turnStartedAt,
             properties: propsOut,
             log: game.log.slice(0, 14),
             players: game.players.map((p) => {
-                const canSeeHand = viewerId === '*'
+                const canSeeCards = viewerId === '*'
                     || (viewerId && p.id === viewerId)
                     || (viewerId === null && p.index === game.currentTurn && !p.isBot);
                 return {
@@ -784,31 +653,31 @@
                     cash: p.cash,
                     debt: p.debt,
                     eliminated: p.eliminated,
-                    handCount: p.hand.length,
-                    hand: canSeeHand ? p.hand.map((c) => ({ ...c })) : null
+                    hasShield: p.powerCards.some((c) => c.type === 'shield'),
+                    powerCardsCount: p.powerCards.length,
+                    powerCards: canSeeCards ? p.powerCards.map((c) => ({ ...c })) : null
                 };
             })
         };
     }
 
     return {
+        STARTING_CASH,
         DEBT_LIMIT,
-        PASS_START_BONUS,
-        MAX_HAND,
+        MAX_POWER_CARDS,
         PLAYER_COLORS,
         BOARD_TILES,
-        DISTRICT_COLORS,
-        SLOT_OUTCOMES,
-        CARD_CATALOG,
+        HOLDABLE_POWER_CARDS,
+        POWER_TILE_OUTCOMES,
         createGame,
         getTile,
         getTrespassFine,
+        getUnownedPropertyIndices,
         rollDice,
-        spinSlot,
-        resolvePendingDebt,
+        claimFreeProperty,
         buyCurrentProperty,
         payDownDebt,
-        playCard,
+        usePowerCard,
         endTurn,
         autoAdvanceTurn,
         runBotStep,

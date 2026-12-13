@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-  <title>Debt Spin — UNO Meets Slot-Machine Board Game</title>
+  <title>Debt Spin — Multiplayer Property &amp; Power Card Board Game</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet">
@@ -25,13 +25,13 @@
       </header>
 
       <section class="hero-card">
-        <div class="hero-reels" aria-hidden="true">
-          <div class="hero-reel">💰</div>
-          <div class="hero-reel">🏠</div>
-          <div class="hero-reel">🚨</div>
+        <div class="hero-tiles" aria-hidden="true">
+          <div class="hero-tile tile-prop">🏠</div>
+          <div class="hero-tile tile-power">⚡</div>
+          <div class="hero-tile tile-debt">💀</div>
         </div>
         <h1 class="brand-title">DEBT <span>SPIN</span></h1>
-        <p class="brand-sub">Start with $0. Spin the slot machine. Claim properties, slap rivals with UNO Chaos Cards — hit <strong>$1,000 Debt</strong> and you're OUT!</p>
+        <p class="brand-sub">Start with <strong>$500</strong>. Walk the board, hit <strong>⚡ Power Card</strong> tiles for money, free properties &amp; boosters, dodge <strong>💀 Debt</strong> tiles &amp; rival rent — hit <strong>$1,000 Debt</strong> and you're OUT!</p>
 
         <div id="rejoinBanner" class="rejoin-banner hidden">
           <div class="rejoin-info">
@@ -55,7 +55,7 @@
         <article class="glass-card mode-card mode-featured">
           <div class="mode-badge">ONLINE • 2–4 PLAYERS</div>
           <h2>Play Online</h2>
-          <p>Create a private room, share the 6-letter code or invite link, and battle friends (or add bots).</p>
+          <p>Create a private room, share the 6-letter code or invite link, and play live with friends (or add bots).</p>
 
           <button id="btnCreateRoom" class="btn btn-primary btn-block" type="button">Create Private Room</button>
 
@@ -82,7 +82,7 @@
         <article class="glass-card mode-card">
           <div class="mode-badge badge-gold">INSTANT • VS AI BOTS</div>
           <h2>Solo vs Bots</h2>
-          <p>Jump straight onto the board against aggressive bots that spin slots, buy properties, and drop Chaos Cards.</p>
+          <p>Play right away against AI rivals that buy properties, claim Power Cards, and dodge bankruptcy.</p>
           <div class="pref-group">
             <span class="pref-label">Total Players</span>
             <div class="seg-group" id="soloSeatsPicker">
@@ -98,7 +98,7 @@
         <article class="glass-card mode-card">
           <div class="mode-badge badge-purple">SAME DEVICE • 2–4 FRIENDS</div>
           <h2>Pass &amp; Play</h2>
-          <p>Pass one screen around the room — everyone starts broke at $0 and fights to stay under $1,000 Debt.</p>
+          <p>Pass one screen around the room — everyone starts with $500 and fights to stay under $1,000 Debt.</p>
           <div id="passPlayerInputs" class="pass-player-list"></div>
           <div class="pass-controls">
             <button id="btnAddPassPlayer" class="btn btn-ghost btn-sm" type="button">+ Friend</button>
@@ -135,7 +135,7 @@
             <span id="lobbyPlayerCount" class="count-pill">1 / 4</span>
           </div>
           <ul id="lobbyPlayerList" class="player-roster"></ul>
-          <p id="lobbyWaitHint" class="muted-note">Share the code to invite friends (or turn on Fill with Bots).</p>
+          <p id="lobbyWaitHint" class="muted-note">Share the code to invite friends (or enable Fill with Bots).</p>
         </section>
 
         <section class="glass-card lobby-panel">
@@ -145,6 +145,15 @@
           </div>
 
           <div class="setting-stack" id="lobbySettingsPanel">
+            <div class="pref-group">
+              <span class="pref-label">Starting Cash</span>
+              <div class="seg-group" id="lobbyCashPicker">
+                <button class="seg-btn" data-val="300" type="button">$300</button>
+                <button class="seg-btn active" data-val="500" type="button">$500</button>
+                <button class="seg-btn" data-val="750" type="button">$750</button>
+              </div>
+            </div>
+
             <div class="pref-group">
               <span class="pref-label">Debt Knockout Limit</span>
               <div class="seg-group" id="lobbyDebtPicker">
@@ -193,7 +202,7 @@
           <span id="gameRoomBadge" class="room-pill hidden">ROOM: ------</span>
         </div>
         <div class="topbar-center">
-          <span id="directionPill" class="dir-pill">↻ Clockwise</span>
+          <span id="turnCountPill" class="dir-pill">Turn 1</span>
           <span id="turnTimerPill" class="timer-pill hidden">⏱ 35s</span>
         </div>
         <div class="topbar-right">
@@ -205,7 +214,7 @@
       <!-- Players HUD Strip -->
       <section id="playersHud" class="players-hud" aria-label="Players"></section>
 
-      <!-- Main 6x6 Perimeter Board + Center Slot Machine Arena -->
+      <!-- Main 6x6 Perimeter Board + Clean Center Table -->
       <main class="board-stage">
         <div id="boardGrid" class="board-grid">
           <!-- 20 tiles injected by JS around the perimeter -->
@@ -216,23 +225,18 @@
               <span class="turn-dot"></span>
               <div class="turn-copy">
                 <strong id="turnHeadline">Player 1's Turn</strong>
-                <span id="turnSubline">Roll the dice to move!</span>
+                <span id="turnSubline">Roll the dice to walk!</span>
               </div>
-              <div id="diceBadge" class="dice-badge hidden">🎲 6</div>
+              <div id="diceFace" class="dice-face" aria-label="Dice">🎲</div>
             </div>
 
-            <!-- 3-Reel Slot Machine -->
-            <div id="slotMachine" class="slot-machine">
-              <div class="slot-header">
-                <span>🎰 SLOT MACHINE</span>
-                <span class="slot-odds">💰 Cash • 🏠 Free Tile • 💨 Bust • ⏪ Start • 🚨 Fine</span>
+            <!-- Tile / Power Card Spotlight -->
+            <div id="spotlightCard" class="spotlight-card">
+              <div class="spotlight-icon" id="spotlightIcon">🏁</div>
+              <div class="spotlight-body">
+                <strong id="spotlightTitle">Ready to Roll</strong>
+                <p id="spotlightDesc">Land on ⚡ Power Card tiles for Money, Free Property, or a Power Card. Dodge 💀 Debt tiles &amp; owned properties!</p>
               </div>
-              <div class="slot-reels">
-                <div class="slot-reel" id="reel0">🎰</div>
-                <div class="slot-reel" id="reel1">💰</div>
-                <div class="slot-reel" id="reel2">🏠</div>
-              </div>
-              <div id="slotOutcomeText" class="slot-outcome">Roll dice first, then spin the slots!</div>
             </div>
 
             <!-- Action Controls -->
@@ -244,26 +248,14 @@
         </div>
       </main>
 
-      <!-- UNO Chaos Card Hand Dock -->
-      <section class="hand-dock">
+      <!-- Holdable Power Cards Tray -->
+      <section class="power-dock">
         <div class="hand-head">
-          <span id="handTitle">🃏 Your UNO Chaos Cards</span>
-          <span id="handHint" class="muted-note">Play 1 card per turn (during Roll or Action phase)</span>
+          <span id="powerTitle">⚡ Your Power Cards</span>
+          <span id="powerHint" class="muted-note">Earned from landing on ⚡ Power Card tiles</span>
         </div>
-        <div id="cardHand" class="card-hand"></div>
+        <div id="powerTray" class="power-tray"></div>
       </section>
-    </div>
-  </div>
-
-  <!-- ==================== TARGET RIVAL MODAL ==================== -->
-  <div id="targetModal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="targetTitle">
-    <div class="modal-card target-card">
-      <div class="modal-head">
-        <h2 id="targetTitle">Choose a Target Rival</h2>
-        <button class="icon-btn" id="btnCancelTarget" type="button" aria-label="Cancel">✕</button>
-      </div>
-      <p id="targetCardDesc" class="modal-sub"></p>
-      <div id="targetList" class="target-list"></div>
     </div>
   </div>
 
@@ -291,13 +283,13 @@
         <button class="icon-btn" data-close="rulesModal" type="button" aria-label="Close">✕</button>
       </div>
       <ul class="rules-list">
-        <li><strong>Start Broke ($0):</strong> Everyone begins at START with $0 cash and $0 debt. Pass START for +$150.</li>
-        <li><strong>$1,000 Debt = You Lose!</strong> Unpaid fines and trespass fees accumulate on your Debt Meter. Hit <strong>$1,000 Debt</strong> and you're eliminated (and lose all your properties). Last survivor wins!</li>
-        <li><strong>Trespassing Fees:</strong> Land on a tile owned by another player and you MUST pay their trespassing fine! Owning multiple tiles of the same color boosts the fine (+$50 per extra tile).</li>
-        <li><strong>Spin the Slot Machine Every Turn:</strong> Land on <strong>💰 Cash</strong>, <strong>🏠 Free Property</strong> (instantly claims the tile you're standing on for $0!), <strong>💨 Nothing</strong>, <strong>⏪ Sent Back to Start</strong>, or <strong>🚨 Fine</strong> (pay now with cash OR defer onto your Debt meter!).</li>
-        <li><strong>UNO Chaos Cards:</strong> Play 1 card per turn to 🚫 Skip, 🔄 Reverse turn order, 💣 slap +$250 Debt on a rival, 🔀 Swap spots onto your property, 🃏 Wild Tax everyone, 🛡️ Wipe $250 Debt, or 🎟️ Free Deed!</li>
+        <li><strong>Start with $500 Cash:</strong> Everyone begins at START with $500 cash and $0 debt.</li>
+        <li><strong>Only Landings Count:</strong> Roll the dice and walk tile-by-tile. You ONLY trigger the tile you <em>land</em> on — walking past properties or debt tiles never charges you.</li>
+        <li><strong>⚡ Power Card Tiles (How You Earn):</strong> Land on any glowing <strong>⚡ POWER</strong> tile to draw 1 of 3 rewards: <strong>💰 Money</strong> (+$200 / +$350), <strong>🏠 Free Property</strong> (pick any unowned tile on the board for $0!), or a <strong>⚡ Power Card</strong> (Shield, Cash Drop, Debt Eraser, Free Deed, or Rent Boost).</li>
+        <li><strong>💀 Debt Tiles &amp; Owned Properties (How You Lose):</strong> Land on a <strong>💀 DEBT</strong> tile or a rival's <strong>Owned Property</strong> and you must pay! Cash pays first; any unpaid remainder becomes <strong>Debt</strong>.</li>
+        <li><strong>$1,000 Debt = Eliminated:</strong> Hit $1,000 Debt and you're bankrupt (your properties go unowned). Last survivor wins!</li>
       </ul>
-      <button class="btn btn-primary btn-block" data-close="rulesModal" type="button">Let's Spin!</button>
+      <button class="btn btn-primary btn-block" data-close="rulesModal" type="button">Got It!</button>
     </div>
   </div>
 

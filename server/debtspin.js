@@ -1,16 +1,17 @@
 /**
  * Debt Spin — Socket.IO Online Multiplayer Server Module (`ds:*`)
  *
- * - 2 to 4 players online (plus optional "Fill Bots" toggle up to 4 seats)
- * - 6-char room codes + persistent playerToken reconnect
- * - Server-authoritative rolls, slot spins, trespassing fines, debt elimination
- * - Per-socket private UNO Chaos Card hands (opponents only see handCount)
+ * - 2 to 4 players online (plus optional "Fill with Bots")
+ * - Players start with $500 cash ($0 debt); hit $1,000 Debt = Eliminated
+ * - Server-authoritative rolls, Power Card draws, Free Property picks,
+ *   trespassing fees, Debt tiles, and holdable Power Card privacy
  */
 const crypto = require('crypto');
 const Engine = require('../games/debt-spin/engine');
 
 const MAX_PLAYERS = 4;
-const BOT_STEP_MS = 850;
+const BOT_STEP_MS = 950;
+const WALK_STEP_MS = 280;
 const EMPTY_ROOM_TTL_MS = 15 * 60 * 1000;
 const DISCONNECT_TURN_SKIP_MS = 15000;
 
@@ -39,7 +40,8 @@ function resolveToken(data, socket) {
 function normalizeLobbySettings(raw) {
     const src = raw && typeof raw === 'object' ? raw : {};
     return {
-        debtLimit: [1000, 1500, 750].includes(Number(src.debtLimit)) ? Number(src.debtLimit) : 1000,
+        startingCash: [300, 500, 750].includes(Number(src.startingCash)) ? Number(src.startingCash) : Engine.STARTING_CASH,
+        debtLimit: [750, 1000, 1500].includes(Number(src.debtLimit)) ? Number(src.debtLimit) : Engine.DEBT_LIMIT,
         turnTimeSec: [0, 20, 35, 60].includes(Number(src.turnTimeSec)) ? Number(src.turnTimeSec) : 0,
         fillBots: !!src.fillBots,
         targetSeats: [2, 3, 4].includes(Number(src.targetSeats)) ? Number(src.targetSeats) : 4
@@ -49,6 +51,7 @@ function normalizeLobbySettings(raw) {
 function registerDebtSpinHandlers(io, opts = {}) {
     const rooms = {};
     const botStepMs = Number.isFinite(opts.botStepMs) ? opts.botStepMs : BOT_STEP_MS;
+    const walkStepMs = Number.isFinite(opts.walkStepMs) ? opts.walkStepMs : WALK_STEP_MS;
     const disconnectSkipMs = Number.isFinite(opts.disconnectSkipMs) ? opts.disconnectSkipMs : DISCONNECT_TURN_SKIP_MS;
     const emptyTtlMs = Number.isFinite(opts.emptyTtlMs) ? opts.emptyTtlMs : EMPTY_ROOM_TTL_MS;
 
@@ -103,7 +106,6 @@ function registerDebtSpinHandlers(io, opts = {}) {
             ? room.game.turnStartedAt + turnSec * 1000
             : null;
 
-        // Send personalized view to each connected player (private UNO hand!)
         for (const p of room.players) {
             if (!p.connected || !p.socketId) continue;
             const targetSock = io.sockets.sockets.get(p.socketId);
@@ -118,7 +120,7 @@ function registerDebtSpinHandlers(io, opts = {}) {
         }
     }
 
-    function scheduleNextAutomation(room) {
+    function scheduleNextAutomation(room, extraDelayMs) {
         clearRoomTimers(room);
         if (!room.game || room.game.phase === 'finished') {
             if (room.game && room.game.phase === 'finished' && room.status !== 'finished') {
@@ -132,13 +134,17 @@ function registerDebtSpinHandlers(io, opts = {}) {
         if (!active) return;
 
         if (active.isBot) {
+            const delay = botStepMs + (extraDelayMs || 0);
             room.botTimer = setTimeout(() => {
                 room.botTimer = null;
                 if (!rooms[room.code] || !room.game || room.game.phase === 'finished') return;
-                Engine.runBotStep(room.game);
+                const step = Engine.runBotStep(room.game);
                 emitGameState(room);
-                scheduleNextAutomation(room);
-            }, botStepMs);
+                const walkExtra = (step && step.action === 'roll' && step.res && step.res.dice)
+                    ? step.res.dice * walkStepMs
+                    : 0;
+                scheduleNextAutomation(room, walkExtra);
+            }, delay);
             return;
         }
 
@@ -237,7 +243,7 @@ function registerDebtSpinHandlers(io, opts = {}) {
             isBot: false
         }));
 
-        const botNames = ['SharkBot', 'VegasBot', 'UnoBot', 'DiceBot'];
+        const botNames = ['SharkBot', 'VaultBot', 'PowerBot', 'DiceBot'];
         let botIdx = 0;
         while (roster.length < desiredSeats) {
             const seatIdx = roster.length;
@@ -252,6 +258,7 @@ function registerDebtSpinHandlers(io, opts = {}) {
 
         room.status = 'playing';
         room.game = Engine.createGame(roster, {
+            startingCash: room.settings.startingCash,
             debtLimit: room.settings.debtLimit,
             turnTimeSec: room.settings.turnTimeSec
         });
@@ -285,7 +292,10 @@ function registerDebtSpinHandlers(io, opts = {}) {
             emitLobby(room);
         }
         emitGameState(room);
-        scheduleNextAutomation(room);
+        const walkExtra = (res.dice && room.game.players[room.game.currentTurn]?.isBot)
+            ? res.dice * walkStepMs
+            : 0;
+        scheduleNextAutomation(room, walkExtra);
         if (typeof cb === 'function') cb(res);
     }
 
@@ -442,12 +452,8 @@ function registerDebtSpinHandlers(io, opts = {}) {
             resolveActiveAction(socket, data, (game, idx) => Engine.rollDice(game, idx), cb);
         });
 
-        socket.on('ds:spinSlot', (data = {}, cb) => {
-            resolveActiveAction(socket, data, (game, idx) => Engine.spinSlot(game, idx), cb);
-        });
-
-        socket.on('ds:resolveDebt', (data = {}, cb) => {
-            resolveActiveAction(socket, data, (game, idx) => Engine.resolvePendingDebt(game, idx, data.choice === 'debt' ? 'debt' : 'pay'), cb);
+        socket.on('ds:claimFreeProperty', (data = {}, cb) => {
+            resolveActiveAction(socket, data, (game, idx) => Engine.claimFreeProperty(game, idx, data.tileIndex), cb);
         });
 
         socket.on('ds:buyProperty', (data = {}, cb) => {
@@ -458,8 +464,8 @@ function registerDebtSpinHandlers(io, opts = {}) {
             resolveActiveAction(socket, data, (game, idx) => Engine.payDownDebt(game, idx, data.amount), cb);
         });
 
-        socket.on('ds:playCard', (data = {}, cb) => {
-            resolveActiveAction(socket, data, (game, idx) => Engine.playCard(game, idx, data.cardUid, data.targetIndex), cb);
+        socket.on('ds:usePowerCard', (data = {}, cb) => {
+            resolveActiveAction(socket, data, (game, idx) => Engine.usePowerCard(game, idx, data.cardUid), cb);
         });
 
         socket.on('ds:endTurn', (data = {}, cb) => {
