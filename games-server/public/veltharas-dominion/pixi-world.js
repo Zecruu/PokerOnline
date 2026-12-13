@@ -161,17 +161,24 @@ class PixiWorld {
             this._bgDarken = new PIXI.Graphics();
             this.app.stage.addChildAt(this._bgDarken, 1);
         }
-        this._bgTile.width = this.app.renderer.width;
-        this._bgTile.height = this.app.renderer.height;
+        const rw = this.app.renderer.width;
+        const rh = this.app.renderer.height;
+        if (this._bgTile.width !== rw) this._bgTile.width = rw;
+        if (this._bgTile.height !== rh) this._bgTile.height = rh;
         this._bgTile.tileScale.set(tile / this._bgTile.texture.width);
         let ox = (-worldX) % tile; if (ox > 0) ox -= tile;
         let oy = (-worldY) % tile; if (oy > 0) oy -= tile;
         this._bgTile.tilePosition.set(ox, oy);
         if (darken > 0) {
-            this._bgDarken.clear();
-            this._bgDarken.beginFill(0x0a0508, darken);
-            this._bgDarken.drawRect(0, 0, this.app.renderer.width, this.app.renderer.height);
-            this._bgDarken.endFill();
+            if (this._bgDarkenW !== rw || this._bgDarkenH !== rh || this._bgDarkenA !== darken) {
+                this._bgDarkenW = rw;
+                this._bgDarkenH = rh;
+                this._bgDarkenA = darken;
+                this._bgDarken.clear();
+                this._bgDarken.beginFill(0x0a0508, darken);
+                this._bgDarken.drawRect(0, 0, rw, rh);
+                this._bgDarken.endFill();
+            }
         }
         return true;
     }

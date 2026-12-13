@@ -116,7 +116,7 @@ body {
 }
 
 .menu-content.wide-panel {
-    max-width: 960px;
+    max-width: 1120px;
 }
 
 @keyframes menuFadeIn {
@@ -313,10 +313,10 @@ body {
 /* ===== Character Select Grid ===== */
 .char-select-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
     gap: 1rem;
-    margin: 1.5rem 0;
-    max-width: 900px;
+    margin: 1.5rem auto;
+    max-width: 1060px;
 }
 
 .char-card {

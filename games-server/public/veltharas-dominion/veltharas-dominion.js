@@ -37,29 +37,48 @@ window.addEventListener('unhandledrejection', function(e) {
 });
 console.log('[GAME] Error logging system initialized');
 
-// Spatial Hash Grid for O(1) amortized collision lookups
+// Spatial Hash Grid for O(1) amortized collision lookups (zero-GC bucket pooling)
 class SpatialGrid {
     constructor(cellSize) {
         this.cellSize = cellSize;
+        this.invCellSize = 1 / cellSize;
         this.cells = new Map();
+        this._usedKeys = [];
+        this._bucketPool = [];
     }
-    clear() { this.cells.clear(); }
+    clear() {
+        for (let i = 0; i < this._usedKeys.length; i++) {
+            const key = this._usedKeys[i];
+            const bucket = this.cells.get(key);
+            if (bucket) {
+                bucket.length = 0;
+                if (this._bucketPool.length < 512) this._bucketPool.push(bucket);
+                this.cells.delete(key);
+            }
+        }
+        this._usedKeys.length = 0;
+    }
     _key(cx, cy) { return (cx * 73856093 ^ cy * 19349669) | 0; }
     insert(entity) {
-        const cx = (entity.wx / this.cellSize) | 0;
-        const cy = (entity.wy / this.cellSize) | 0;
+        const cx = Math.floor(entity.wx * this.invCellSize);
+        const cy = Math.floor(entity.wy * this.invCellSize);
         const key = this._key(cx, cy);
         let bucket = this.cells.get(key);
-        if (!bucket) { bucket = []; this.cells.set(key, bucket); }
+        if (!bucket) {
+            bucket = this._bucketPool.length > 0 ? this._bucketPool.pop() : [];
+            this.cells.set(key, bucket);
+            this._usedKeys.push(key);
+        }
         bucket.push(entity);
     }
-    getNearby(wx, wy, radius) {
-        const results = [];
-        const cs = this.cellSize;
-        const minCx = ((wx - radius) / cs) | 0;
-        const maxCx = ((wx + radius) / cs) | 0;
-        const minCy = ((wy - radius) / cs) | 0;
-        const maxCy = ((wy + radius) / cs) | 0;
+    getNearby(wx, wy, radius, out) {
+        const results = out || [];
+        results.length = 0;
+        const inv = this.invCellSize;
+        const minCx = Math.floor((wx - radius) * inv);
+        const maxCx = Math.floor((wx + radius) * inv);
+        const minCy = Math.floor((wy - radius) * inv);
+        const maxCy = Math.floor((wy + radius) * inv);
         for (let cx = minCx; cx <= maxCx; cx++) {
             for (let cy = minCy; cy <= maxCy; cy++) {
                 const bucket = this.cells.get(this._key(cx, cy));
@@ -129,9 +148,118 @@ const ITEM_DEFS = {
     iron_charm:     { id: 'iron_charm',     name: 'Iron Charm',      icon: '🛡', color: '#7ec0e8', desc: '+5% CC reduction & +3% damage reduction / lvl', statsAt: l => ({ ccrPct: 0.05 * l, drPct: 0.03 * l }) },
     // Healing Aura — regen + max HP %. Replaces the old flat-HP Frayed Talisman.
     healing_aura:   { id: 'healing_aura',   name: 'Healing Aura',    icon: '✚',  color: '#7be36e', desc: '+3 HP regen/sec & +3% max HP / lvl',  statsAt: l => ({ regenFlat: 3 * l, hpPctMult: 0.03 * l }) },
-    radiant_aegis:  { id: 'radiant_aegis',  name: 'Radiant Aegis',   icon: '✦',  color: '#7ec0ff', desc: '+5% healing received & +5 shield max / lvl', statsAt: l => ({ healPct: 0.05 * l, shieldMaxFlat: 5 * l }) }
+    radiant_aegis:  { id: 'radiant_aegis',  name: 'Radiant Aegis',   icon: '✦',  color: '#7ec0ff', desc: '+5% healing received & +5 shield max / lvl', statsAt: l => ({ healPct: 0.05 * l, shieldMaxFlat: 5 * l }) },
+    // ── Build-defining items (Lightning, Drain/Crit, Frost, Execute, CDR, Thorns) ──
+    storm_coil:       { id: 'storm_coil',       name: 'Storm Coil',        icon: '⚡', color: '#38bdf8', desc: 'Periodic chain lightning hits 2+ enemies (+12% dmg & faster proc / lvl, scales w/ Mage Pwr)', statsAt: l => ({ stormCoilLevel: l }) },
+    vampiric_fang:    { id: 'vampiric_fang',    name: 'Vampiric Fang',     icon: '🩸', color: '#e11d48', desc: '+1.2% lifesteal & +15% crit damage / lvl', statsAt: l => ({ lifestealPct: 0.012 * l, critDmgFlat: 0.15 * l }) },
+    frost_core:       { id: 'frost_core',       name: 'Frost Core',        icon: '❄️', color: '#67e8f9', desc: 'Hits chill enemies & deal +8% bonus dmg vs slowed/frozen / lvl', statsAt: l => ({ frostCoreLevel: l, chillBonusDmg: 0.08 * l }) },
+    executioners_axe: { id: 'executioners_axe', name: "Executioner's Edge",icon: '🪓', color: '#f97316', desc: '+12% dmg vs enemies <45% HP & +6 armor pen / lvl', statsAt: l => ({ executeBonusDmg: 0.12 * l, armorPenFlat: 6 * l }) },
+    chrono_hourglass: { id: 'chrono_hourglass', name: 'Chrono Hourglass',  icon: '⏳', color: '#c084fc', desc: '+7% Q/E ability haste & +6% attack range / lvl', statsAt: l => ({ abilityHastePct: 0.07 * l, rangePct: 0.06 * l }) },
+    thorns_carapace:  { id: 'thorns_carapace',  name: 'Thorns Carapace',   icon: '🦔', color: '#a3e635', desc: 'Reflects AoE thorns pulse when hit & +40 max HP / lvl', statsAt: l => ({ thornsLevel: l, hpFlat: 40 * l }) }
 };
-// 11 items now; inventory is still 8 slots — players choose what to specialize.
+// 16 items across 8 inventory slots — specialize into distinct builds.
+
+// ============ RUN AUGMENTS (Silver / Gold / Prismatic Draft every 4 levels) ============
+const RUN_AUGMENT_TIERS = {
+    silver:    { label: 'SILVER AUGMENT',    color: '#cbd5e1', glow: 'rgba(203,213,225,0.45)' },
+    gold:      { label: 'GOLD AUGMENT',      color: '#fbbf24', glow: 'rgba(251,191,36,0.5)' },
+    prismatic: { label: 'PRISMATIC AUGMENT', color: '#e879f9', glow: 'rgba(232,121,249,0.6)' }
+};
+
+const RUN_AUGMENTS = [
+    {
+        id: 'aug_overcharged_conduit', tier: 'prismatic', icon: '⚡', name: 'Overcharged Conduit',
+        desc: 'Every 1.2s in combat, discharge high-voltage chain lightning jumping to 4 nearby enemies (scales with Attack & Mage Power).',
+        apply: g => { g._augOvercharge = true; g._augOverchargeTimer = 0; }
+    },
+    {
+        id: 'aug_glass_cannon', tier: 'prismatic', icon: '💎', name: 'Glass Cannon Protocol',
+        desc: '+55% total damage and +15% crit chance, but -25% max HP.',
+        apply: g => {
+            g.damageMultiplier = (g.damageMultiplier || 1) * 1.55;
+            g.critChanceBonus = (g.critChanceBonus || 0) + 0.15;
+            _altarMaxHpDelta(g, -0.25);
+        }
+    },
+    {
+        id: 'aug_bloodthirst_engine', tier: 'gold', icon: '🔥', name: 'Bloodthirst Engine',
+        desc: 'Kills grant Bloodthirst (+2.5% attack speed & +2% move speed for 4s, stacks up to 15x).',
+        apply: g => { g._augBloodthirst = true; g._augBloodthirstStacks = 0; g._augBloodthirstTimer = 0; }
+    },
+    {
+        id: 'aug_shatter_nova', tier: 'gold', icon: '💥', name: 'Elemental Shatter',
+        desc: 'Enemies killed while chilled, burned, decayed, marked, or shocked detonate in a 110px nova for 35% of their max HP.',
+        apply: g => { g._augShatterNova = true; }
+    },
+    {
+        id: 'aug_twin_echo', tier: 'prismatic', icon: '🌀', name: 'Twin Echo',
+        desc: '+22% Q/E Ability Haste. Casting Q or E immediately triggers a shockwave burst around you dealing 240% weapon damage.',
+        apply: g => { g._augAbilityHasteBonus = (g._augAbilityHasteBonus || 0) + 0.22; g._augTwinEcho = true; }
+    },
+    {
+        id: 'aug_juggernaut_heart', tier: 'gold', icon: '🛡️', name: "Juggernaut's Heart",
+        desc: '+140 Max HP and gain bonus flat damage equal to 5% of your Max HP.',
+        apply: g => {
+            _altarMaxHpDelta(g, 0);
+            g.player.maxHealth += 140;
+            g.player.health = Math.min(g.player.maxHealth, g.player.health + 140);
+            if (g._itemBaseMaxHealth != null) g._itemBaseMaxHealth += 140;
+            g._augJuggernaut = true;
+        }
+    },
+    {
+        id: 'aug_phantom_waltz', tier: 'silver', icon: '🗡️', name: 'Phantom Waltz',
+        desc: 'Every 380px traveled fires a piercing phantom blade at the nearest enemy for 220% damage. +25 Move Speed.',
+        apply: g => {
+            g._augPhantomWaltz = true; g._augPhantomDist = 0;
+            g.player.speed += 25;
+            if (g._itemBasePlayerSpeed != null) g._itemBasePlayerSpeed += 25;
+        }
+    },
+    {
+        id: 'aug_soul_siphon', tier: 'gold', icon: '👻', name: 'Soul Siphon Engine',
+        desc: 'Gain +1% bonus damage for every 12 souls held (scales live!). Immediately gain +30 souls.',
+        apply: g => { g._augSoulSiphon = true; g.souls = (g.souls || 0) + 30; }
+    },
+    {
+        id: 'aug_critical_overload', tier: 'prismatic', icon: '🎯', name: 'Critical Overload',
+        desc: '+12% crit chance, +45% crit damage, and heavy hits unleash a 95px shockwave dealing 35% splash damage.',
+        apply: g => {
+            g.critChanceBonus = (g.critChanceBonus || 0) + 0.12;
+            if (g.weapons?.bullet) g.weapons.bullet.critMultiplier = (g.weapons.bullet.critMultiplier || 2) + 0.45;
+            g._augCritOverload = true;
+        }
+    },
+    {
+        id: 'aug_orbital_tempest', tier: 'gold', icon: '🌪️', name: 'Orbital Tempest',
+        desc: 'Summons 3 orbiting storm blades that shred nearby enemies every 0.45s (scales with Attack & Mage Power).',
+        apply: g => { g._augOrbitalTempest = (g._augOrbitalTempest || 0) + 3; g._augOrbitalAngle = 0; }
+    },
+    {
+        id: 'aug_reapers_toll', tier: 'gold', icon: '⚰️', name: "Reaper's Toll",
+        desc: 'Non-boss enemies below 15% HP are executed on hit, reducing Q & E cooldowns by 0.35s.',
+        apply: g => { g._augReapersToll = true; }
+    },
+    {
+        id: 'aug_aegis_conversion', tier: 'silver', icon: '✨', name: 'Aegis Conversion',
+        desc: 'Overhealing converts 60% into a barrier (up to 40% Max HP). +4 HP/s regen.',
+        apply: g => { g._augAegisConversion = true; g.player.hpRegen = (g.player.hpRegen || 0) + 4; }
+    },
+    {
+        id: 'aug_alchemists_greed', tier: 'silver', icon: '🪙', name: "Alchemist's Greed",
+        desc: '+35% XP gain, +35% bonus Soul chance on kill, and +100 pickup magnet range.',
+        apply: g => {
+            g._augXpMult = (g._augXpMult || 1) * 1.35;
+            g._augBonusSoulChance = (g._augBonusSoulChance || 0) + 0.35;
+            g.magnetRadius = (g.magnetRadius || 100) + 100;
+        }
+    },
+    {
+        id: 'aug_apex_predator', tier: 'prismatic', icon: '👑', name: 'Apex Predator',
+        desc: '+45% damage vs Bosses & Elites and +20 Armor Penetration. Damaging bosses shaves 0.2s off Q/E cooldowns.',
+        apply: g => { g._augApexPredator = true; g.armorPen = Math.min(100, (g.armorPen || 0) + 20); }
+    }
+];
 
 // ============ SHOP (every 10 waves) ============
 // 4 random offers, paid in souls. Buffs are FLAT and PERMANENT — they don't
@@ -160,6 +288,10 @@ const SHOP_OFFERS = [
     { id: 'atk_eye',      name: 'Eye of Doom',       icon: '👁', desc: 'Orbital eye fires at the nearest enemy every 1.5s. +1 eye per buy.', cost: 10, apply: g => { g.eyeCount = (g.eyeCount || 0) + 1; g.eyeAngle = g.eyeAngle || 0; g.eyeFireTimer = 0; } },
     { id: 'atk_swords',   name: 'Blood Swords',      icon: '⚔',  desc: '+1 sword orbiting you, dealing contact damage.', cost: 10, apply: g => { g.bloodSwordsBought = (g.bloodSwordsBought || 0) + 1; } },
     { id: 'atk_slowpulse',name: 'Slow Pulse',        icon: '🌀', desc: 'Every 5s: AoE slow + weak damage. Scales with mage power.', cost: 9, apply: g => { g.slowPulseUnlocked = true; g.slowPulseTimer = 0; g.slowPulseDmg = (g.slowPulseDmg || 30) + 5; } },
+    { id: 'atk_chain_conduit', name: 'Chain Conduit', icon: '⚡', desc: 'Every 2.4s: fires chain lightning leaping across 4 enemies. +30% dmg per buy.', marketCost: 65, apply: g => { g.chainConduitUnlocked = true; g.chainConduitTimer = 0; g.chainConduitMult = (g.chainConduitMult || 0.7) + 0.3; } },
+    { id: 'atk_frost_nova', name: 'Frost Nova', icon: '❄️', desc: 'Every 4.5s: freezing blast chills & freezes nearby enemies for 1.5s.', marketCost: 65, apply: g => { g.frostNovaUnlocked = true; g.frostNovaTimer = 0; g.frostNovaRank = (g.frostNovaRank || 0) + 1; } },
+    { id: 'pot_ability_haste', name: 'Chrono Draught', icon: '⏳', desc: '+12% Q/E Ability Haste permanently.', marketCost: 45, apply: g => { g._augAbilityHasteBonus = (g._augAbilityHasteBonus || 0) + 0.12; } },
+    { id: 'pact_augment_tome', name: 'Tome of Augmentation', icon: '✦', desc: 'Draft an extra Silver / Gold / Prismatic Augment immediately after leaving the market.', marketCost: 85, mood: 'forge', apply: g => { g.pendingAugments = (g.pendingAugments || 0) + 1; } },
 
     // Creative Soul Market pacts. Negative costs pay souls immediately and
     // attach a drawback, making the market an economy decision instead of
@@ -497,6 +629,13 @@ const AUTO_ATTACK_DEFS = {
         icon: '♛',
         color: '#8b5cf6',
         desc: 'Purple-black crescent that applies Demonic Decay.'
+    },
+    arc_bolt: {
+        id: 'arc_bolt',
+        name: 'Arc Bolt',
+        icon: '⚡',
+        color: '#38bdf8',
+        desc: 'Ranged chain-lightning bolt that leaps across enemies and builds Static.'
     }
 };
 
@@ -2298,11 +2437,70 @@ const ANGELIC_KNIGHT_CLASS = {
     augments: []
 };
 
+// ========== STORMCALLER CLASS ==========
+const STORMCALLER_PORTRAIT_SVG = "data:image/svg+xml;utf8," + encodeURIComponent(
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120">
+      <defs>
+        <radialGradient id="sg" cx="50%" cy="45%" r="52%">
+          <stop offset="0%" stop-color="#e0f2fe"/>
+          <stop offset="45%" stop-color="#38bdf8"/>
+          <stop offset="100%" stop-color="#0b1026" stop-opacity="0"/>
+        </radialGradient>
+      </defs>
+      <circle cx="60" cy="60" r="56" fill="#090d1f" stroke="#38bdf8" stroke-width="3"/>
+      <circle cx="60" cy="56" r="44" fill="url(#sg)" opacity="0.45"/>
+      <ellipse cx="60" cy="66" rx="34" ry="12" fill="none" stroke="#818cf8" stroke-width="2.5" stroke-dasharray="8 5"/>
+      <path d="M60 22 L40 52 L48 92 L60 100 L72 92 L80 52 Z" fill="#1e293b" stroke="#7dd3fc" stroke-width="2.5"/>
+      <path d="M60 26 L48 44 L72 44 Z" fill="#0f172a" stroke="#bae6fd" stroke-width="2"/>
+      <circle cx="55" cy="40" r="2.6" fill="#e0f2fe"/>
+      <circle cx="65" cy="40" r="2.6" fill="#e0f2fe"/>
+      <path d="M24 38 L44 50 L36 58 L54 68" fill="none" stroke="#38bdf8" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M96 36 L76 48 L84 56 L66 68" fill="none" stroke="#a5f3fc" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M60 10 L54 24 L62 24 L57 34" fill="none" stroke="#f0f9ff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+    </svg>`
+);
+
+const STORMCALLER_CLASS = {
+    id: 'stormcaller',
+    name: 'Stormcaller',
+    icon: '⚡',
+    portrait: STORMCALLER_PORTRAIT_SVG,
+    color: '#38bdf8',
+    description: 'A swift tempest archon who arcs chain-lightning across crowds, blinks through danger via Volt Dash, and unleashes a raging Maelstrom.',
+    bonuses: {
+        noProjectiles: true,
+        hasArcBolt: true,
+        damage: 1.05,
+        fireRate: 0.92
+    },
+    autoAttack: 'arc_bolt',
+    skills: {
+        arcBolt: { name: 'Arc Bolt', icon: '⚡', desc: 'Ranged chain lightning that leaps across enemies and applies Static' },
+        voltDash: { name: 'Volt Dash', icon: 'Q', desc: 'High-speed lightning blink leaving a damaging Storm Rift' },
+        maelstromCall: { name: 'Maelstrom Call', icon: 'E', desc: '6s Tempest Eye zapping & slowing enemies while doubling Static' }
+    },
+    passive: {
+        name: 'Tempest Conduit',
+        icon: '⚡',
+        desc: 'Moving & chaining bolts build Static. Every 10 Static calls a sky Lightning Strike (AoE) and grants +20% Move Speed for 2s.',
+        effect: (g) => {
+            g.tempestConduitEnabled = true;
+            g.passiveStacks = 0;
+        }
+    },
+    abilities: {},
+    sigils: [
+        { id: 'sc_high_voltage', classReq: 'stormcaller', name: 'Faded Sigil: High Voltage', icon: '⚡', desc: '+18% Arc Bolt damage', tier: 'FADED', rarity: 'common', effect: (g) => { g.arcBoltDmgMult = (g.arcBoltDmgMult || 1) * 1.18; }, getDesc: () => 'Arc Bolt damage +18%' },
+        { id: 'sc_arc_conductance', classReq: 'stormcaller', name: 'Runed Sigil: Arc Conductance', icon: '⚡', desc: '+1 Arc Bolt chain bounce', tier: 'RUNED', rarity: 'rare', effect: (g) => { g.arcBoltBonusChains = (g.arcBoltBonusChains || 0) + 1; }, getDesc: () => 'Arc Bolt +1 chain' },
+        { id: 'sc_thunderstep', classReq: 'stormcaller', name: 'Runed Sigil: Thunderstep', icon: 'Q', desc: 'Volt Dash cooldown -1.5s & +40px distance', tier: 'RUNED', rarity: 'rare', effect: (g) => { g.characterAbilities.q.maxCooldown = Math.max(3.5, g.characterAbilities.q.maxCooldown - 1.5); g.voltDashDistance = (g.voltDashDistance || 220) + 40; }, getDesc: () => 'Volt Dash CD -1.5s, +40px' },
+        { id: 'sc_eye_of_storm', classReq: 'stormcaller', name: 'Empowered Sigil: Eye of the Storm', icon: 'E', desc: 'Maelstrom Call +2s duration & +25% radius', tier: 'EMPOWERED', rarity: 'epic', isSkillUpgrade: true, skill: 'maelstromCall', effect: (g) => { g.maelstromDuration = (g.maelstromDuration || 6) + 2; g.maelstromRadius = Math.floor((g.maelstromRadius || 230) * 1.25); }, getDesc: () => 'Maelstrom +2s, +25% radius' },
+        { id: 'sc_supercell', classReq: 'stormcaller', name: 'Ascendant Sigil: Supercell', icon: '🌩️', desc: 'Sky Lightning Strikes hit twice and shock a 140px area', tier: 'ASCENDANT', rarity: 'legendary', isSkillUpgrade: true, skill: 'arcBolt', effect: (g) => { g.stormcallerSupercell = true; }, getDesc: () => 'Double sky strikes' }
+    ],
+    augments: []
+};
+
 // All playable classes for character select
-// Roster trimmed: only Fire Sovereign, Demonic Monarch, and Angelic Knight are
-// selectable. The other class objects stay defined (their sigils may still be
-// referenced elsewhere as cross-class loot pool entries).
-const PLAYABLE_CLASSES = [FIRE_SOVEREIGN_CLASS, DEMONIC_MONARCH_CLASS, ANGELIC_KNIGHT_CLASS];
+const PLAYABLE_CLASSES = [FIRE_SOVEREIGN_CLASS, DEMONIC_MONARCH_CLASS, ANGELIC_KNIGHT_CLASS, STORMCALLER_CLASS];
 
 // Combined sigil pool — curated safe sigils from all classes for the single combined character
 const ALL_CLASS_SIGILS = [
@@ -2314,6 +2512,7 @@ const ALL_CLASS_SIGILS = [
     ),
     ...DEMONIC_MONARCH_CLASS.sigils,
     ...ANGELIC_KNIGHT_CLASS.sigils,
+    ...STORMCALLER_CLASS.sigils,
     // Void Blade — bleed stat sigils only (blood sword sigils replaced by ability sigils)
     ...VOID_BLADE_CLASS.sigils.filter(s =>
         ['vb_deep_cuts','vb_blood_scent','vb_keen_edge','vb_void_riposte','vb_exsanguinate','vb_hemorrhage'].includes(s.id)
@@ -2667,6 +2866,70 @@ const ENHANCEMENT_RUNES = {
                 { name: 'Consecrated Guard', desc: 'Shielded Light Slash +15% more damage', effect: (g) => { g.bulwarkDamageBonus = (g.bulwarkDamageBonus || 0.25) + 0.15; } },
                 { name: 'Merciful Radiance', desc: 'Marked enemy kills heal 3% max HP', effect: (g) => { g.radiantMarkKillHeal = 0.03; } },
                 { name: 'Unbroken Vow', desc: 'Bulwark instantly reforms once after breaking', effect: (g) => { g.divineBulwarkSecondWind = true; } },
+            ]
+        }
+    },
+    demonic_monarch: {
+        q: {
+            name: 'Abyssal Edict', icon: '👁️',
+            upgrades: [
+                { name: 'Lingering Edict', desc: '+1.5s barrage duration', effect: (g) => { g.despairBarrageDuration = (g.despairBarrageDuration || 5) + 1.5; } },
+                { name: 'Ruinous Beams', desc: '+40% Abyssal Edict damage', effect: (g) => { g.despairBarrageDmgMult = (g.despairBarrageDmgMult || 1.15) * 1.40; } },
+                { name: 'Swift Command', desc: '-2s cooldown', effect: (g) => { g.characterAbilities.q.maxCooldown = Math.max(5, g.characterAbilities.q.maxCooldown - 2); } },
+                { name: 'Sovereign Chains', desc: 'Beams chain to +1 enemy', effect: (g) => { g.despairBarrageChains = (g.despairBarrageChains || 0) + 1; } },
+                { name: 'Abyssal Rupture', desc: 'Edict enemies take +25% dmg for 3s', effect: (g) => { g.despairVoidOverload = true; g.despairVoidOverloadAmp = 0.25; g.despairVoidOverloadDuration = 3; } },
+            ]
+        },
+        e: {
+            name: "Demon King's Decree", icon: '👑',
+            upgrades: [
+                { name: 'Extended Reign', desc: '+3s decree duration', effect: (g) => { g.monarchDecreeDuration = (g.monarchDecreeDuration || 8) + 3; } },
+                { name: 'Infernal Legion', desc: '+45% Demon General damage', effect: (g) => { g.decreeDmgBonus = (g.decreeDmgBonus || 1) * 1.45; } },
+                { name: 'Royal Haste', desc: '-6s cooldown', effect: (g) => { g.characterAbilities.e.maxCooldown = Math.max(18, g.characterAbilities.e.maxCooldown - 6); } },
+                { name: 'Cataclysmic Guard', desc: 'Demon General AoE doubled during Decree', effect: (g) => { g.decreeAoEMult = 2.0; } },
+                { name: 'Absolute Tyranny', desc: 'Full immunity during Decree', effect: (g) => { g.decreeFullImmunity = true; } },
+            ]
+        },
+        passive: {
+            name: 'Demonic Decay', icon: '♛',
+            upgrades: [
+                { name: 'Blighted Edge', desc: '+35% Demonic Decay DPS', effect: (g) => { g.demonicDecayDPSMult = (g.demonicDecayDPSMult || 1) * 1.35; } },
+                { name: 'Deep Corruption', desc: '+3 max Decay stacks', effect: (g) => { g.demonicDecayMaxStacks = (g.demonicDecayMaxStacks || 8) + 3; } },
+                { name: 'Violent Rupture', desc: '+35% Decay rupture burst damage', effect: (g) => { g.demonicDecayRuptureMult = (g.demonicDecayRuptureMult || 1.15) * 1.35; } },
+                { name: 'Authority Surge', desc: '+2 max Authority stacks', effect: (g) => { g.dominionMaxStacks = (g.dominionMaxStacks || 10) + 2; } },
+                { name: 'Undying Guard', desc: 'Demon General respawns instantly & heals you on kill', effect: (g) => { g.thrallInstantRespawn = true; g.shadowVoidHeal = true; g.shadowVoidHealPercent = 0.02; } },
+            ]
+        }
+    },
+    stormcaller: {
+        q: {
+            name: 'Volt Dash', icon: '⚡',
+            upgrades: [
+                { name: 'Long Blink', desc: '+60px dash distance', effect: (g) => { g.voltDashDistance = (g.voltDashDistance || 220) + 60; } },
+                { name: 'Searing Rift', desc: '+40% Storm Rift damage', effect: (g) => { g.voltDashDmgMult = (g.voltDashDmgMult || 1) * 1.40; } },
+                { name: 'Flash Step', desc: '-1.5s Volt Dash cooldown', effect: (g) => { g.characterAbilities.q.maxCooldown = Math.max(3, g.characterAbilities.q.maxCooldown - 1.5); } },
+                { name: 'Lingering Conduit', desc: 'Storm Rift lasts +2s and shocks enemies', effect: (g) => { g.voltDashRiftDuration = (g.voltDashRiftDuration || 2.5) + 2.0; } },
+                { name: 'Thunderbolt Arrival', desc: 'Arrival calls down a free Lightning Strike', effect: (g) => { g.voltDashArrivalStrike = true; } },
+            ]
+        },
+        e: {
+            name: 'Maelstrom Call', icon: '🌩️',
+            upgrades: [
+                { name: 'Wider Tempest', desc: '+30% Maelstrom radius', effect: (g) => { g.maelstromRadius = Math.floor((g.maelstromRadius || 230) * 1.30); } },
+                { name: 'Eye of Fury', desc: '+40% Maelstrom lightning damage', effect: (g) => { g.maelstromDmgMult = (g.maelstromDmgMult || 1) * 1.40; } },
+                { name: 'Gathering Storm', desc: '-6s Maelstrom cooldown', effect: (g) => { g.characterAbilities.e.maxCooldown = Math.max(12, g.characterAbilities.e.maxCooldown - 6); } },
+                { name: 'Endless Gale', desc: '+2.5s Maelstrom duration', effect: (g) => { g.maelstromDuration = (g.maelstromDuration || 6) + 2.5; } },
+                { name: 'Cataclysmic Eye', desc: 'Maelstrom fires twin chain bolts per tick', effect: (g) => { g.maelstromTwinBolts = true; } },
+            ]
+        },
+        passive: {
+            name: 'Tempest Conduit', icon: '⚡',
+            upgrades: [
+                { name: 'Arc Overload', desc: '+1 Arc Bolt chain bounce', effect: (g) => { g.arcBoltBonusChains = (g.arcBoltBonusChains || 0) + 1; } },
+                { name: 'Skybreaker', desc: '+40% Sky Lightning Strike damage', effect: (g) => { g.stormStrikeDmgMult = (g.stormStrikeDmgMult || 1) * 1.40; } },
+                { name: 'Static Surge', desc: 'Lightning Strike threshold 10 → 7 Static', effect: (g) => { g.stormStrikeThreshold = Math.max(5, (g.stormStrikeThreshold || 10) - 3); } },
+                { name: 'Gale Stride', desc: 'Tempest speed burst +15% stronger & +1s longer', effect: (g) => { g.stormSpeedBurstBonus = (g.stormSpeedBurstBonus || 0.20) + 0.15; g.stormSpeedBurstMax = (g.stormSpeedBurstMax || 2) + 1; } },
+                { name: 'Supercell Ascendant', desc: 'Sky Strikes hit twice in a 140px shockwave', effect: (g) => { g.stormcallerSupercell = true; } },
             ]
         }
     },
@@ -4216,10 +4479,18 @@ function getEnemyTypesForWave(wave, tankOrSplitterChoice) {
     if (wave >= 14) types.push('leech', 'leech'); // More leeches later
 
     // ============ NEW ENEMY SET: pressure enemies with unique movement and attack tells ============
+    if (wave >= 4) types.push('blood_stalker');          // Crimson ambush dasher with lunge telegraph
+    if (wave >= 8) types.push('blood_stalker');
     if (wave >= 6) types.push('bone_wheel');             // Fast rolling melee lane pressure
     if (wave >= 9) types.push('bone_wheel');             // More common once players have mobility
+    if (wave >= 9) types.push('frost_sentinel');         // Crystalline obelisk firing 3-shard frost fans
+    if (wave >= 13) types.push('frost_sentinel');
     if (wave >= 11) types.push('banshee');               // Ranged scream windup, punishes standing still
+    if (wave >= 12) types.push('plague_spitter');        // Toxic lobber creating bubbling acid pools
+    if (wave >= 16) types.push('plague_spitter');
     if (wave >= 15) types.push('void_lantern');          // Floating ranged pull/pulse caster
+    if (wave >= 16) types.push('abyssal_warden');        // Heavy shielded elite knight with abyssal slam
+    if (wave >= 20) types.push('abyssal_warden');
     if (wave >= 18) types.push('grave_bell');            // Support enemy that heals nearby mobs
 
     // ============ PUSHER MOB: Grabs and pushes player toward enemies ============
@@ -4442,6 +4713,21 @@ function runSpawnSystemTests() {
     assert(wave11NewTypes.includes('banshee'), 'Wave 11 should introduce Banshee');
     assert(wave15NewTypes.includes('void_lantern'), 'Wave 15 should introduce Void Lantern');
     assert(wave18NewTypes.includes('grave_bell'), 'Wave 18 should introduce Grave Bell');
+
+    // Test 18: Expanded wave-gated enemies (Blood Stalker, Frost Sentinel, Plague Spitter, Abyssal Warden)
+    const wave4Exp = getEnemyTypesForWave(4, 'tank');
+    const wave8Exp = getEnemyTypesForWave(8, 'tank');
+    const wave9Exp = getEnemyTypesForWave(9, 'tank');
+    const wave12Exp = getEnemyTypesForWave(12, 'tank');
+    const wave16Exp = getEnemyTypesForWave(16, 'tank');
+    assert(!wave3Types.includes('blood_stalker'), 'Wave 3 should NOT have Blood Stalker yet');
+    assert(wave4Exp.includes('blood_stalker'), 'Wave 4 should introduce Blood Stalker');
+    assert(!wave8Exp.includes('frost_sentinel'), 'Wave 8 should NOT have Frost Sentinel yet');
+    assert(wave9Exp.includes('frost_sentinel'), 'Wave 9 should introduce Frost Sentinel');
+    assert(!wave11NewTypes.includes('plague_spitter'), 'Wave 11 should NOT have Plague Spitter yet');
+    assert(wave12Exp.includes('plague_spitter'), 'Wave 12 should introduce Plague Spitter');
+    assert(!wave15NewTypes.includes('abyssal_warden'), 'Wave 15 should NOT have Abyssal Warden yet');
+    assert(wave16Exp.includes('abyssal_warden'), 'Wave 16 should introduce Abyssal Warden');
 
     // Print results
     // Test results logged internally
@@ -5100,7 +5386,15 @@ class DotsSurvivor {
             { type: 'sticky', name: 'Sticky', desc: 'Slows you on hit', color: '#88ff00' },
             { type: 'ice', name: 'Ice', desc: 'Creates slowing zone', color: '#00ddff' },
             { type: 'poison', name: 'Poison', desc: 'Deals damage over time', color: '#44ff44' },
-            { type: 'consumer', name: 'Consumer', desc: 'Wave 15 - Devours enemies', color: '#8800ff' }
+            { type: 'blood_stalker', name: 'Blood Stalker', desc: 'Wave 4+ — Telegraphs & lunges fast', color: '#ff2e63' },
+            { type: 'bone_wheel', name: 'Bone Wheel', desc: 'Wave 6+ — Rolling skeletal lane rusher', color: '#d8c7a3' },
+            { type: 'frost_sentinel', name: 'Frost Sentinel', desc: 'Wave 9+ — Fires 3-shard chilling fans', color: '#67e8f9' },
+            { type: 'banshee', name: 'Banshee', desc: 'Wave 11+ — Ranged scream & slow', color: '#b985ff' },
+            { type: 'plague_spitter', name: 'Plague Spitter', desc: 'Wave 12+ — Lobs bubbling acid pools', color: '#84cc16' },
+            { type: 'void_lantern', name: 'Void Lantern', desc: 'Wave 15+ — Pulls you with void pulse', color: '#45d7ff' },
+            { type: 'abyssal_warden', name: 'Abyssal Warden', desc: 'Wave 16+ — Shielded elite with slam (+3 souls)', color: '#a855f7' },
+            { type: 'grave_bell', name: 'Grave Bell', desc: 'Wave 18+ — Heals nearby enemies', color: '#d8b56a' },
+            { type: 'consumer', name: 'Consumer', desc: 'Wave 15 Boss — Devours enemies', color: '#8800ff' }
         ];
 
         grid.innerHTML = enemies.map(e => {
@@ -5723,7 +6017,18 @@ class DotsSurvivor {
             { id: 'shard_mage', name: '+20% Mage Pwr',  icon: '📕', color: '#a070ff', preview: { magePowerPct: 20 }, apply: g => { g._itemMagePowerMult = (g._itemMagePowerMult || 1) * 1.20; } },
             { id: 'shard_for',  name: '+20% Fortune',   icon: '🪙', color: '#ffd34d', preview: { fortunePct: 20 }, apply: g => { g._itemFortuneMult = (g._itemFortuneMult || 1) * 1.20; } },
             { id: 'shard_regen',name: '+2 HP Regen',    icon: '✚', color: '#7be36e', preview: { regen: 2 }, apply: g => { g.player.hpRegen = (g.player.hpRegen || 0) + 2; } },
-            { id: 'shard_arpen',name: '+10 Armor Pen',  icon: 'AP', color: '#f0c46a', preview: { armorPen: 10 }, apply: g => { g.armorPen = Math.min(100, (g.armorPen || 0) + 10); } }
+            { id: 'shard_arpen',name: '+10 Armor Pen',  icon: 'AP', color: '#f0c46a', preview: { armorPen: 10 }, apply: g => { g.armorPen = Math.min(100, (g.armorPen || 0) + 10); } },
+            { id: 'shard_haste',name: '+10% CDR Haste', icon: '⏳', color: '#c084fc', preview: { abilityHastePct: 10 }, apply: g => { g._augAbilityHasteBonus = (g._augAbilityHasteBonus || 0) + 0.10; } },
+            { id: 'shard_cdmg', name: '+20% Crit Dmg',  icon: '💥', color: '#fb7185', preview: { critDmgPct: 20 }, apply: g => { if (g.weapons?.bullet) g.weapons.bullet.critMultiplier = (g.weapons.bullet.critMultiplier || 2) + 0.20; } },
+            { id: 'shard_shield',name: '+45 Barrier',   icon: '🛡️', color: '#38bdf8', preview: { shield: 45 }, apply: g => { g.shieldMaxHp = (g.shieldMaxHp || 0) + 45; g.shieldHp = (g.shieldHp || 0) + 45; g._kitBaseShield = (g._kitBaseShield || 0) + 45; } }
+        ];
+
+        const BUILD_PRESETS = [
+            { name: 'Glass Cannon', icon: '⚔️', color: '#ff5c5c', shards: ['shard_atk', 'shard_atk', 'shard_aspd', 'shard_crit'] },
+            { name: 'Tempest Caster', icon: '⚡', color: '#a070ff', shards: ['shard_mage', 'shard_mage', 'shard_haste', 'shard_spd'] },
+            { name: 'Crit Assassin', icon: '🎯', color: '#ffb84d', shards: ['shard_crit', 'shard_crit', 'shard_cdmg', 'shard_arpen'] },
+            { name: 'Immortal Tank', icon: '🛡️', color: '#7be36e', shards: ['shard_hp', 'shard_hp', 'shard_regen', 'shard_shield'] },
+            { name: 'Soul Harvester', icon: '🪙', color: '#ffd34d', shards: ['shard_for', 'shard_for', 'shard_spd', 'shard_aspd'] }
         ];
 
         SHARDS.forEach((sh, idx) => { sh.iconIndex = idx; });
@@ -5741,9 +6046,12 @@ class DotsSurvivor {
             ['damage', 'Damage', '', '#ff7a7a'],
             ['attackSpeedPct', 'Attack speed', '%', '#ffe066'],
             ['critPct', 'Crit', '%', '#ffb84d'],
+            ['critDmgPct', 'Crit damage', '%', '#fb7185'],
             ['hp', 'Max HP', '', '#ff7aa8'],
+            ['shield', 'Start shield', '', '#38bdf8'],
             ['moveSpeed', 'Move speed', '', '#7be3ff'],
             ['magePowerPct', 'Mage power', '%', '#b68cff'],
+            ['abilityHastePct', 'Ability haste', '%', '#c084fc'],
             ['fortunePct', 'Fortune', '%', '#ffd34d'],
             ['regen', 'HP regen', '/s', '#7be36e'],
             ['armorPen', 'Armor pen', '', '#f0c46a']
@@ -5798,7 +6106,8 @@ class DotsSurvivor {
                     <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:1rem;align-items:stretch;">
                         <div>
                             <div style="color:#ffd4a8;font-weight:800;letter-spacing:2px;margin-bottom:.4rem;">SHARDS - <span id="kit-shard-count" style="color:#7be3ff;">0</span> / 4</div>
-                            <div style="color:#888;font-size:.85rem;margin-bottom:.6rem;">Click a shard to add it (repeats allowed). Click your selections below to remove.</div>
+                            <div id="kit-presets" style="display:flex;gap:.45rem;flex-wrap:wrap;margin-bottom:.65rem;"></div>
+                            <div style="color:#888;font-size:.85rem;margin-bottom:.6rem;">Pick a quick build preset or click shards (repeats allowed). Click below to remove.</div>
                             <div id="kit-shards" style="display:flex;gap:.7rem;flex-wrap:wrap;margin-bottom:1rem;"></div>
                             <div id="kit-selected" style="display:flex;gap:.5rem;flex-wrap:wrap;min-height:48px;padding:.6rem;border:1px dashed rgba(255,255,255,.18);border-radius:10px;margin-bottom:1.6rem;"></div>
                         </div>
@@ -5809,6 +6118,21 @@ class DotsSurvivor {
                     </div>
                 </div>
             `;
+            const pRow = overlay.querySelector('#kit-presets');
+            if (pRow) {
+                for (const preset of BUILD_PRESETS) {
+                    const pBtn = document.createElement('button');
+                    pBtn.type = 'button';
+                    pBtn.style.cssText = `padding:.35rem .7rem;border:1px solid ${preset.color};border-radius:999px;background:${preset.color}1e;color:${preset.color};font-weight:800;font-size:.76rem;letter-spacing:.5px;cursor:pointer;transition:all .15s;`;
+                    pBtn.textContent = `${preset.icon} ${preset.name}`;
+                    pBtn.onclick = () => {
+                        chosenShards.length = 0;
+                        chosenShards.push(...preset.shards);
+                        render();
+                    };
+                    pRow.appendChild(pBtn);
+                }
+            }
             const sRow = overlay.querySelector('#kit-shards');
             for (const sh of SHARDS) {
                 const card = document.createElement('div');
@@ -5996,13 +6320,54 @@ class DotsSurvivor {
         this.pendingEnhancementRunes = 0;
         this.enhancementRuneLevels = { q: 0, e: 0, passive: 0 };
         this.lastEnhancementRuneLevel = 0;
+        // Reset Run Augment state
+        this.runAugments = [];
+        this.pendingAugments = 0;
+        this.augmentMenuShowing = false;
+        this.lastAugmentLevel = 0;
+        this._augOvercharge = false;
+        this._augOverchargeTimer = 0;
+        this._augBloodthirst = false;
+        this._augBloodthirstStacks = 0;
+        this._augBloodthirstTimer = 0;
+        this._augShatterNova = false;
+        this._augAbilityHasteBonus = 0;
+        this._augTwinEcho = false;
+        this._augJuggernaut = false;
+        this._augPhantomWaltz = false;
+        this._augPhantomDist = 0;
+        this._augLastWX = 0;
+        this._augLastWY = 0;
+        this._augSoulSiphon = false;
+        this._augCritOverload = false;
+        this._augOrbitalTempest = 0;
+        this._augOrbitalAngle = 0;
+        this._augReapersToll = false;
+        this._augAegisConversion = false;
+        this._augXpMult = 1;
+        this._augBonusSoulChance = 0;
+        this._augApexPredator = false;
+        this._kitBaseShield = 0;
+        this._stormCoilTimer = 0;
+        this._stormArcs = [];
+        this._thornsCooldown = 0;
+        this.chainConduitUnlocked = false;
+        this.chainConduitTimer = 0;
+        this.chainConduitMult = 0.7;
+        this.frostNovaUnlocked = false;
+        this.frostNovaTimer = 0;
+        this.frostNovaRank = 0;
+        this._hudCache = {};
+        this._hudEls = null;
         this.souls = 0;
         // Reset Altar state at every fresh run start
         this.altarBlessings = [];
         this.altarCurses = [];
-        // Clean up any leftover enhancement rune overlay
+        // Clean up any leftover enhancement rune / augment overlays
         const oldRuneOverlay = document.getElementById('enhancement-rune-overlay');
         if (oldRuneOverlay) oldRuneOverlay.remove();
+        const oldAugOverlay = document.getElementById('augment-draft-overlay');
+        if (oldAugOverlay) oldAugOverlay.remove();
 
         // Load equipped cosmetics from store
         this.loadEquippedCosmetics();
@@ -6540,6 +6905,41 @@ class DotsSurvivor {
         }
         if (this.selectedClass.bonuses.noProjectiles) {
             this.noProjectiles = true;
+        }
+
+        // ========== STORMCALLER ==========
+        if (this.selectedClass.id === 'stormcaller') {
+            this.hasArcBolt = true;
+            this.noProjectiles = true;
+            this.tempestConduitEnabled = true;
+            this.arcBoltRange = 460;
+            this.arcBoltDmgMult = 1;
+            this.arcBoltBonusChains = 0;
+            this.voltDashDistance = 220;
+            this.voltDashDmgMult = 1;
+            this.voltDashRiftDuration = 2.5;
+            this.voltDashArrivalStrike = false;
+            this.maelstromRadius = 230;
+            this.maelstromDuration = 6;
+            this.maelstromDmgMult = 1;
+            this.maelstromTwinBolts = false;
+            this.maelstromTimer = 0;
+            this.maelstromTickTimer = 0;
+            this.stormStrikeThreshold = 10;
+            this.stormStrikeDmgMult = 1;
+            this.stormSpeedBurstBonus = 0.20;
+            this.stormSpeedBurstMax = 2.0;
+            this.stormSpeedBurstTimer = 0;
+            this.stormcallerSupercell = false;
+            this.stormRifts = [];
+            this.skyStrikes = [];
+            this._stormMoveAccum = 0;
+            this._stormLastWX = this.worldX;
+            this._stormLastWY = this.worldY;
+            this.weapons.bullet.color = '#38bdf8';
+            this.weapons.bullet.fireRate = 560;
+            this.characterAbilities.q.maxCooldown = 7;
+            this.characterAbilities.e.maxCooldown = 28;
         }
 
         // ========== ANGELIC KNIGHT ==========
@@ -9334,15 +9734,22 @@ class DotsSurvivor {
 
         if (!this._debugLogged) { _reportError(`gameLoop first frame: pendingUpg=${this.pendingUpgrades} pendingRunes=${this.pendingEnhancementRunes} menuShow=${this.upgradeMenuShowing} runeShow=${this.enhancementRuneShowing} paused=${this.gamePaused} wave=${this.wave} souls=${this.souls}`, 'DEBUG_CHECKPOINT'); this._debugLogged = true; }
 
-        // Enhancement Rune page takes priority over sigil selection
-        if (this.pendingEnhancementRunes > 0 && !this.upgradeMenuShowing && !this.enhancementRuneShowing) {
+        // Enhancement Rune page takes priority over augment & item selection
+        if (this.pendingEnhancementRunes > 0 && !this.upgradeMenuShowing && !this.enhancementRuneShowing && !this.augmentMenuShowing) {
             this.enhancementRuneShowing = true;
             this.gamePaused = true;
             this.showEnhancementRuneMenu();
         }
 
+        // Run Augment Draft (Silver / Gold / Prismatic every 4 levels)
+        if ((this.pendingAugments || 0) > 0 && !this.upgradeMenuShowing && !this.enhancementRuneShowing && !this.augmentMenuShowing && !this.shopOpen) {
+            this.augmentMenuShowing = true;
+            this.gamePaused = true;
+            this.showAugmentMenu();
+        }
+
         // Check for pending upgrades BEFORE game update - pause immediately
-        if (this.pendingUpgrades > 0 && !this.upgradeMenuShowing && !this.enhancementRuneShowing) {
+        if (this.pendingUpgrades > 0 && !this.upgradeMenuShowing && !this.enhancementRuneShowing && !this.augmentMenuShowing) {
             this.upgradeMenuShowing = true;
             this.gamePaused = true;
             this.showLevelUpMenu();
@@ -9880,6 +10287,7 @@ class DotsSurvivor {
         this.updateMonarchDecree(effectiveDt);    // Shadow Monarch ultimate
         this.updateCharacterAbilities(effectiveDt); // Q/E ability cooldowns
         this.updateAngelicKnight(effectiveDt);     // Angelic Knight marks and bulwark
+        this.updateStormcaller(effectiveDt);       // Stormcaller static, rifts, and maelstrom
         this.updateInvisibility(effectiveDt);    // Shadow Master invisibility
         this.updateSovereignBurns(effectiveDt);   // Fire Sovereign burn stacks
         this.updateDemonicDecay(effectiveDt);      // Demonic Monarch decay stacks
@@ -9914,6 +10322,7 @@ class DotsSurvivor {
         this.updatePickups(effectiveDt);
         this.updateMapEvents(effectiveDt);
         this.updateShopAttacks(effectiveDt);
+        this.updateRunAugments(effectiveDt);
         this.updateParticles(effectiveDt);
         // Trail cosmetics removed
         this.updateDamageNumbers(effectiveDt);
@@ -11555,8 +11964,17 @@ class DotsSurvivor {
             }
         }
 
-        // Calculate intended new position (apply speed bonuses from stacking items)
-        const speedBonus = 1 + (this.stackingSpeedBonus || 0);
+        // Frost Sentinel chill timer
+        if (this.frostChillTimer > 0) {
+            this.frostChillTimer = Math.max(0, this.frostChillTimer - dt);
+            const chillSlow = 0.65 + 0.35 * (this.ccReduction || 0);
+            iceSlowMult = Math.min(iceSlowMult, chillSlow);
+        }
+
+        // Calculate intended new position (apply speed bonuses from stacking items, Stormcaller burst, Bloodthirst)
+        const stormBurst = (this.stormSpeedBurstTimer || 0) > 0 ? (this.stormSpeedBurstBonus || 0.20) : 0;
+        const bloodthirstSpd = (this._augBloodthirst && (this._augBloodthirstStacks || 0) > 0) ? this._augBloodthirstStacks * 0.02 : 0;
+        const speedBonus = 1 + (this.stackingSpeedBonus || 0) + stormBurst + bloodthirstSpd;
         const moveX = dx * this.player.speed * speedBonus * iceSlowMult * dt;
         const moveY = dy * this.player.speed * speedBonus * iceSlowMult * dt;
         let newWorldX = this.worldX + moveX;
@@ -11807,37 +12225,42 @@ class DotsSurvivor {
         const difficultyTier = getDifficultyTier(this.wave);
         const waveMult = getWaveScalingMult(this.wave);
 
-        // armor: % damage reduction baked into EHP today (max=health * (1+armor/100)).
-        // The field is also stored on the enemy so a future armor-pen system can
-        // switch to true-formula damage (damage * 100/(100+max(armor-pen,0))).
-        const data = {
-            swarm:         { radius: 20, speed: 75,  health: 100,  damage: 25, xp: 2,  color: '#ff66aa', icon: '',    armor: 0 },
-            basic:         { radius: 18, speed: 65,  health: 150,  damage: 35, xp: 6,  color: '#ff4466', icon: '',    armor: 5 },
-            runner:        { radius: 20, speed: 120, health: 200,  damage: 25, xp: 5,  color: '#00ffff', icon: '💨', armor: 0 },
-            tank:          { radius: 28, speed: 60,  health: 1750, damage: 60, xp: 25, color: '#8844ff', icon: '',    armor: 40 },
-            splitter:      { radius: 22, speed: 85,  health: 750,  damage: 40, xp: 15, color: '#44ddff', icon: '💧', splits: true, armor: 10 },
-            bomber:        { radius: 20, speed: 105, health: 375,  damage: 30, xp: 12, color: '#ff8800', icon: '💣', explodes: true, armor: 5 },
-            mini:          { radius: 12, speed: 140, health: 125,  damage: 22, xp: 3,  color: '#44ddff', icon: '',    armor: 0 },
-            sticky:        { radius: 18, speed: 120, health: 250,  damage: 20, xp: 8,  color: '#88ff00', icon: '🍯', stickies: true, armor: 5 },
-            ice:           { radius: 32, speed: 55,  health: 1000, damage: 50, xp: 20, color: '#00ddff', icon: '🧊', freezesOnDeath: true, armor: 25 },
-            poison:        { radius: 18, speed: 90,  health: 400,  damage: 30, xp: 10, color: '#00cc44', icon: '☣️', explodes: true, isPoisonous: true, armor: 5 },
-            goblin:        { radius: 24, speed: 115, health: 200,  damage: 20, xp: 0,  color: '#44aa44', icon: '🧌', isGoblin: true, passive: true, armor: 0 },
-            necromancer:   { radius: 22, speed: 40,  health: 600,  damage: 25, xp: 20, color: '#8800aa', icon: '💀', isNecromancer: true, passive: true, armor: 15 },
-            necro_sprite:  { radius: 14, speed: 130, health: 75,   damage: 20, xp: 0,  color: '#aa44ff', icon: '👻', armor: 0 },
-            miniconsumer:  { radius: 24, speed: 50,  health: 1500, damage: 45, xp: 30, color: '#00ff44', icon: '🟢', isMiniConsumer: true, armor: 25 },
-            cinder_wretch: { radius: 18, speed: 95,  health: 140,  damage: 25, xp: 6,  color: '#ff4400', icon: '🔥', spawnsFireZone: true, armor: 5 },
-            wraith:        { radius: 22, speed: 100, health: 450,  damage: 40, xp: 15, color: '#8866cc', icon: '',    isWraith: true, armor: 0 },
-            magma_crawler: { radius: 30, speed: 40,  health: 2500, damage: 80, xp: 30, color: '#ff4400', icon: '',    isMagmaCrawler: true, armor: 30 },
-            leech:         { radius: 20, speed: 70,  health: 800,  damage: 15, xp: 20, color: '#44cc44', icon: '',    isLeech: true, armor: 5 },
-            pusher:        { radius: 26, speed: 95,  health: 600,  damage: 30, xp: 15, color: '#ff9900', icon: '👊', isPusher: true, armor: 25 },
-            heads:         { radius: 22, speed: 95,  health: 220,  damage: 28, xp: 7,  color: '#cc3322', icon: '',    floats: true, armor: 5 },
-            fire_wyvern:   { radius: 24, speed: 92,  health: 520,  damage: 32, xp: 12, color: '#ff5a1f', icon: '',    floats: true, isFireWyvern: true, armor: 8 },
-            clowns:        { radius: 24, speed: 105, health: 320,  damage: 32, xp: 9,  color: '#7e2eaa', icon: '',    isClown: true, armor: 10 },
-            bone_wheel:    { radius: 18, speed: 165, health: 260,  damage: 34, xp: 8,  color: '#d8c7a3', icon: '',    isBoneWheel: true, armor: 8 },
-            banshee:       { radius: 23, speed: 82,  health: 620,  damage: 38, xp: 16, color: '#b985ff', icon: '',    isBanshee: true, floats: true, armor: 5 },
-            void_lantern:  { radius: 24, speed: 62,  health: 900,  damage: 45, xp: 22, color: '#45d7ff', icon: '',    isVoidLantern: true, floats: true, armor: 15 },
-            grave_bell:    { radius: 27, speed: 52,  health: 1300, damage: 30, xp: 28, color: '#d8b56a', icon: '',    isGraveBell: true, passive: true, armor: 30 }
-        }[type] || data.basic;
+        // Static lookup table (avoids allocating a 30-key object literal on every spawn and fixes fallback TDZ)
+        if (!DotsSurvivor._ENEMY_DATA) {
+            DotsSurvivor._ENEMY_DATA = {
+                swarm:          { radius: 20, speed: 75,  health: 100,  damage: 25, xp: 2,  color: '#ff66aa', icon: '',    armor: 0 },
+                basic:          { radius: 18, speed: 65,  health: 150,  damage: 35, xp: 6,  color: '#ff4466', icon: '',    armor: 5 },
+                runner:         { radius: 20, speed: 120, health: 200,  damage: 25, xp: 5,  color: '#00ffff', icon: '💨', armor: 0 },
+                tank:           { radius: 28, speed: 60,  health: 1750, damage: 60, xp: 25, color: '#8844ff', icon: '',    armor: 40 },
+                splitter:       { radius: 22, speed: 85,  health: 750,  damage: 40, xp: 15, color: '#44ddff', icon: '💧', splits: true, armor: 10 },
+                bomber:         { radius: 20, speed: 105, health: 375,  damage: 30, xp: 12, color: '#ff8800', icon: '💣', explodes: true, armor: 5 },
+                mini:           { radius: 12, speed: 140, health: 125,  damage: 22, xp: 3,  color: '#44ddff', icon: '',    armor: 0 },
+                sticky:         { radius: 18, speed: 120, health: 250,  damage: 20, xp: 8,  color: '#88ff00', icon: '🍯', stickies: true, armor: 5 },
+                ice:            { radius: 32, speed: 55,  health: 1000, damage: 50, xp: 20, color: '#00ddff', icon: '🧊', freezesOnDeath: true, armor: 25 },
+                poison:         { radius: 18, speed: 90,  health: 400,  damage: 30, xp: 10, color: '#00cc44', icon: '☣️', explodes: true, isPoisonous: true, armor: 5 },
+                goblin:         { radius: 24, speed: 115, health: 200,  damage: 20, xp: 0,  color: '#44aa44', icon: '🧌', isGoblin: true, passive: true, armor: 0 },
+                necromancer:    { radius: 22, speed: 40,  health: 600,  damage: 25, xp: 20, color: '#8800aa', icon: '💀', isNecromancer: true, passive: true, armor: 15 },
+                necro_sprite:   { radius: 14, speed: 130, health: 75,   damage: 20, xp: 0,  color: '#aa44ff', icon: '👻', armor: 0 },
+                miniconsumer:   { radius: 24, speed: 50,  health: 1500, damage: 45, xp: 30, color: '#00ff44', icon: '🟢', isMiniConsumer: true, armor: 25 },
+                cinder_wretch:  { radius: 18, speed: 95,  health: 140,  damage: 25, xp: 6,  color: '#ff4400', icon: '🔥', spawnsFireZone: true, armor: 5 },
+                wraith:         { radius: 22, speed: 100, health: 450,  damage: 40, xp: 15, color: '#8866cc', icon: '',    isWraith: true, armor: 0 },
+                magma_crawler:  { radius: 30, speed: 40,  health: 2500, damage: 80, xp: 30, color: '#ff4400', icon: '',    isMagmaCrawler: true, armor: 30 },
+                leech:          { radius: 20, speed: 70,  health: 800,  damage: 15, xp: 20, color: '#44cc44', icon: '',    isLeech: true, armor: 5 },
+                pusher:         { radius: 26, speed: 95,  health: 600,  damage: 30, xp: 15, color: '#ff9900', icon: '👊', isPusher: true, armor: 25 },
+                heads:          { radius: 22, speed: 95,  health: 220,  damage: 28, xp: 7,  color: '#cc3322', icon: '',    floats: true, armor: 5 },
+                fire_wyvern:    { radius: 24, speed: 92,  health: 520,  damage: 32, xp: 12, color: '#ff5a1f', icon: '',    floats: true, isFireWyvern: true, armor: 8 },
+                clowns:         { radius: 24, speed: 105, health: 320,  damage: 32, xp: 9,  color: '#7e2eaa', icon: '',    isClown: true, armor: 10 },
+                bone_wheel:     { radius: 18, speed: 165, health: 260,  damage: 34, xp: 8,  color: '#d8c7a3', icon: '',    isBoneWheel: true, armor: 8 },
+                banshee:        { radius: 23, speed: 82,  health: 620,  damage: 38, xp: 16, color: '#b985ff', icon: '',    isBanshee: true, floats: true, armor: 5 },
+                void_lantern:   { radius: 24, speed: 62,  health: 900,  damage: 45, xp: 22, color: '#45d7ff', icon: '',    isVoidLantern: true, floats: true, armor: 15 },
+                grave_bell:     { radius: 27, speed: 52,  health: 1300, damage: 30, xp: 28, color: '#d8b56a', icon: '',    isGraveBell: true, passive: true, armor: 30 },
+                blood_stalker:  { radius: 19, speed: 112, health: 290,  damage: 34, xp: 10, color: '#ff2e63', icon: '',    isBloodStalker: true, armor: 5 },
+                frost_sentinel: { radius: 22, speed: 66,  health: 680,  damage: 34, xp: 18, color: '#67e8f9', icon: '',    isFrostSentinel: true, floats: true, armor: 15 },
+                plague_spitter: { radius: 23, speed: 74,  health: 760,  damage: 36, xp: 20, color: '#84cc16', icon: '',    isPlagueSpitter: true, armor: 10 },
+                abyssal_warden: { radius: 31, speed: 58,  health: 2200, damage: 64, xp: 40, color: '#a855f7', icon: '',    isAbyssalWarden: true, armor: 45 }
+            };
+        }
+        const data = DotsSurvivor._ENEMY_DATA[type] || DotsSurvivor._ENEMY_DATA.basic;
 
         const sizeMult = isSplit ? 0.6 : 1;
         const hordeHealthMult = isHorde ? 1.5 : 1;
@@ -11906,7 +12329,26 @@ class DotsSurvivor {
         e.isGraveBell = data.isGraveBell || false;
         e.bellPulseTimer = 0;
         e.bellHealCooldown = e.isGraveBell ? (2.0 + Math.random()) : 0;
+        e.isBloodStalker = data.isBloodStalker || false;
+        e.stalkerCooldown = e.isBloodStalker ? (1.6 + Math.random() * 1.2) : 0;
+        e.stalkerWindup = 0; e.stalkerDashTimer = 0; e.stalkerAngle = 0;
+        e.isFrostSentinel = data.isFrostSentinel || false;
+        e.frostCooldown = e.isFrostSentinel ? (1.8 + Math.random() * 1.2) : 0;
+        e.frostWindup = 0;
+        e.isPlagueSpitter = data.isPlagueSpitter || false;
+        e.acidCooldown = e.isPlagueSpitter ? (2.0 + Math.random() * 1.2) : 0;
+        e.acidWindup = 0;
+        e.isAbyssalWarden = data.isAbyssalWarden || false;
+        e.wardenShieldTimer = e.isAbyssalWarden ? 3.5 : 0;
+        e.wardenShieldActive = e.isAbyssalWarden || false;
+        e.wardenSlamCooldown = e.isAbyssalWarden ? (2.6 + Math.random() * 1.2) : 0;
+        e.wardenSlamWindup = 0;
         // Reset dynamic properties from gameplay
+        e.staticCharge = null;
+        e._bsLastHit = 0;
+        e._orbBladeHit = 0;
+        e._shatterTriggered = false;
+        e.slowTimer = 0; e.slowFactor = 1;
         e.frozen = false; e.frozenTimer = 0;
         e.invulnerable = false;
         e.bonePitSlow = false; e.bonePitSlowStrength = 0; e.bonePitSlowTimer = 0;
@@ -11924,7 +12366,7 @@ class DotsSurvivor {
         return e;
     }
 
-    spawnEnemyFireZone(wx, wy, radius = 46, duration = 4, dps = 16) {
+    spawnEnemyFireZone(wx, wy, radius = 46, duration = 4, dps = 16, kind = 'fire') {
         if (!this.fireZones) this.fireZones = [];
         this.fireZones.push({
             wx, wy,
@@ -11932,6 +12374,7 @@ class DotsSurvivor {
             duration,
             timer: duration,
             dps,
+            kind,
             lastDamageTick: 0
         });
     }
@@ -11971,25 +12414,37 @@ class DotsSurvivor {
                 const damage = this._applyPlayerDamage(fireball.damage);
                 this.player.health -= damage;
                 this.combatTimer = 0;
-                this.damageNumbers.push({
-                    x: this.player.x,
-                    y: this.player.y - 28,
-                    value: `-${damage} FIRE`,
-                    lifetime: 0.8,
-                    color: '#ff5a1f'
-                });
-                this.spawnEnemyFireZone(fireball.wx, fireball.wy, fireball.zoneRadius, fireball.zoneDuration, fireball.zoneDps);
-                this.spawnParticles(this.player.x, this.player.y, '#ff5a1f', 10);
+                if (fireball.kind === 'frost') {
+                    this.frostChillTimer = Math.max(this.frostChillTimer || 0, 1.6);
+                    this.damageNumbers.push({ x: this.player.x, y: this.player.y - 28, value: `-${Math.floor(damage)} FROST`, lifetime: 0.8, color: '#67e8f9' });
+                    this.spawnParticles(this.player.x, this.player.y, '#67e8f9', 8);
+                } else if (fireball.kind === 'acid') {
+                    this.damageNumbers.push({ x: this.player.x, y: this.player.y - 28, value: `-${Math.floor(damage)} ACID`, lifetime: 0.8, color: '#84cc16' });
+                    this.spawnEnemyFireZone(fireball.wx, fireball.wy, fireball.zoneRadius || 54, fireball.zoneDuration || 3.5, fireball.zoneDps || 18, 'acid');
+                    this.spawnParticles(this.player.x, this.player.y, '#84cc16', 10);
+                } else {
+                    this.damageNumbers.push({
+                        x: this.player.x,
+                        y: this.player.y - 28,
+                        value: `-${Math.floor(damage)} FIRE`,
+                        lifetime: 0.8,
+                        color: '#ff5a1f'
+                    });
+                    this.spawnEnemyFireZone(fireball.wx, fireball.wy, fireball.zoneRadius, fireball.zoneDuration, fireball.zoneDps, 'fire');
+                    this.spawnParticles(this.player.x, this.player.y, '#ff5a1f', 10);
+                }
                 this.enemyFireballs[i] = this.enemyFireballs[this.enemyFireballs.length - 1];
                 this.enemyFireballs.pop();
                 continue;
             }
 
             if (fireball.timer <= 0) {
-                this.spawnEnemyFireZone(fireball.wx, fireball.wy, fireball.zoneRadius, fireball.zoneDuration, fireball.zoneDps);
+                if (fireball.kind !== 'frost') {
+                    this.spawnEnemyFireZone(fireball.wx, fireball.wy, fireball.zoneRadius, fireball.zoneDuration, fireball.zoneDps, fireball.kind === 'acid' ? 'acid' : 'fire');
+                }
                 const sx = this.player.x + (fireball.wx - this.worldX);
                 const sy = this.player.y + (fireball.wy - this.worldY);
-                this.spawnParticles(sx, sy, '#ff7a1a', 8);
+                this.spawnParticles(sx, sy, fireball.kind === 'frost' ? '#67e8f9' : (fireball.kind === 'acid' ? '#84cc16' : '#ff7a1a'), 6);
                 this.enemyFireballs[i] = this.enemyFireballs[this.enemyFireballs.length - 1];
                 this.enemyFireballs.pop();
             }
@@ -12087,7 +12542,138 @@ class DotsSurvivor {
                 speedMult *= this.corruptedEnemySpeedAura;
             }
 
-            if (e.isBoneWheel) {
+            if (e.isBloodStalker) {
+                e.stalkerCooldown -= dt;
+                if (e.stalkerDashTimer > 0) {
+                    e.stalkerDashTimer -= dt;
+                    e.wx += Math.cos(e.stalkerAngle) * e.speed * 3.2 * dt * speedMult;
+                    e.wy += Math.sin(e.stalkerAngle) * e.speed * 3.2 * dt * speedMult;
+                    if (Math.random() < 0.35 && e._lod === 0) this.spawnParticles(sx, sy, '#ff2e63', 1);
+                } else if (e.stalkerWindup > 0) {
+                    e.stalkerWindup -= dt;
+                    if (e.stalkerWindup <= 0) {
+                        e.stalkerDashTimer = 0.42;
+                        e.stalkerCooldown = 2.8 + Math.random() * 1.1;
+                    }
+                } else {
+                    if (d > 0) {
+                        e.wx += (dx / d) * e.speed * dt * speedMult;
+                        e.wy += (dy / d) * e.speed * dt * speedMult;
+                    }
+                    if (d <= 290 && d >= 75 && e.stalkerCooldown <= 0 && e._lod === 0) {
+                        e.stalkerAngle = Math.atan2(dy, dx);
+                        e.stalkerWindup = 0.52;
+                    }
+                }
+            } else if (e.isFrostSentinel) {
+                const range = 420;
+                const pref = 275;
+                e.frostCooldown -= dt;
+                if (e.frostWindup > 0) {
+                    e.frostWindup -= dt;
+                    if (e.frostWindup <= 0) {
+                        if (!this.enemyFireballs) this.enemyFireballs = [];
+                        const baseAng = Math.atan2(this.worldY - e.wy, this.worldX - e.wx);
+                        const dmg = Math.floor(e.damage * 0.72);
+                        for (let s = -1; s <= 1; s++) {
+                            const ang = baseAng + s * 0.24;
+                            this.enemyFireballs.push({
+                                wx: e.wx + Math.cos(ang) * e.radius,
+                                wy: e.wy + Math.sin(ang) * e.radius,
+                                vx: Math.cos(ang) * 290,
+                                vy: Math.sin(ang) * 290,
+                                radius: 8, damage: dmg, timer: 2.0, kind: 'frost'
+                            });
+                        }
+                        this.spawnParticles(sx, sy, '#67e8f9', 6);
+                        e.frostCooldown = 3.0 + Math.random() * 1.0;
+                    }
+                }
+                if (d < pref && d > 0) {
+                    e.wx -= (dx / d) * e.speed * 0.7 * dt * speedMult;
+                    e.wy -= (dy / d) * e.speed * 0.7 * dt * speedMult;
+                } else if (d > range * 0.85 && d > 0) {
+                    e.wx += (dx / d) * e.speed * dt * speedMult;
+                    e.wy += (dy / d) * e.speed * dt * speedMult;
+                } else if (d > 0) {
+                    const orbit = ((e.id % 2) ? 1 : -1) * e.speed * 0.45 * dt * speedMult;
+                    e.wx += (-dy / d) * orbit;
+                    e.wy += (dx / d) * orbit;
+                }
+                if (d <= range && e.frostCooldown <= 0 && e.frostWindup <= 0 && e._lod === 0) {
+                    e.frostWindup = 0.65;
+                }
+            } else if (e.isPlagueSpitter) {
+                const range = 430;
+                const pref = 295;
+                e.acidCooldown -= dt;
+                if (e.acidWindup > 0) {
+                    e.acidWindup -= dt;
+                    if (e.acidWindup <= 0) {
+                        if (!this.enemyFireballs) this.enemyFireballs = [];
+                        const ang = Math.atan2(this.worldY - e.wy, this.worldX - e.wx);
+                        const distClamped = Math.min(380, Math.max(110, d));
+                        const spd = 240;
+                        this.enemyFireballs.push({
+                            wx: e.wx + Math.cos(ang) * e.radius,
+                            wy: e.wy + Math.sin(ang) * e.radius,
+                            vx: Math.cos(ang) * spd,
+                            vy: Math.sin(ang) * spd,
+                            radius: 10, damage: Math.floor(e.damage * 0.75),
+                            timer: distClamped / spd,
+                            zoneRadius: 56, zoneDuration: 3.5, zoneDps: 18, kind: 'acid'
+                        });
+                        this.spawnParticles(sx, sy, '#84cc16', 6);
+                        e.acidCooldown = 2.9 + Math.random() * 1.1;
+                    }
+                }
+                if (d < pref * 0.7 && d > 0) {
+                    e.wx -= (dx / d) * e.speed * 0.65 * dt * speedMult;
+                    e.wy -= (dy / d) * e.speed * 0.65 * dt * speedMult;
+                } else if (d > range * 0.85 && d > 0) {
+                    e.wx += (dx / d) * e.speed * dt * speedMult;
+                    e.wy += (dy / d) * e.speed * dt * speedMult;
+                } else if (d > 0) {
+                    const strafe = ((e.id % 2) ? 1 : -1) * e.speed * 0.32 * dt * speedMult;
+                    e.wx += (-dy / d) * strafe;
+                    e.wy += (dx / d) * strafe;
+                }
+                if (d <= range && e.acidCooldown <= 0 && e.acidWindup <= 0 && e._lod === 0) {
+                    e.acidWindup = 0.55;
+                }
+            } else if (e.isAbyssalWarden) {
+                e.wardenShieldTimer -= dt;
+                if (e.wardenShieldTimer <= 0) {
+                    e.wardenShieldActive = !e.wardenShieldActive;
+                    e.wardenShieldTimer = e.wardenShieldActive ? 3.5 : 2.6;
+                }
+                e.wardenSlamCooldown -= dt;
+                if (e.wardenSlamWindup > 0) {
+                    e.wardenSlamWindup -= dt;
+                    if (e.wardenSlamWindup <= 0) {
+                        const slamR = 135;
+                        if (d <= slamR + this.player.radius) {
+                            const slamDmg = Math.floor(e.damage * 1.3);
+                            this.player.health -= this._applyPlayerDamage(slamDmg);
+                            this.combatTimer = 0;
+                            this.triggerScreenShake(7, 0.22);
+                            this.damageNumbers.push({ x: this.player.x, y: this.player.y - 44, value: `SLAM -${slamDmg}`, lifetime: 1, color: '#c084fc', scale: 1.15, isText: true });
+                        }
+                        if (!this.shockwaveRings) this.shockwaveRings = [];
+                        this.shockwaveRings.push({ x: sx, y: sy, radius: 14, maxRadius: slamR, lifetime: 0.35, color: '#a855f7' });
+                        this.spawnParticles(sx, sy, '#a855f7', 14);
+                        e.wardenSlamCooldown = 3.8 + Math.random() * 1.0;
+                    }
+                } else {
+                    if (d > 0) {
+                        e.wx += (dx / d) * e.speed * dt * speedMult;
+                        e.wy += (dy / d) * e.speed * dt * speedMult;
+                    }
+                    if (d <= 150 && e.wardenSlamCooldown <= 0 && e._lod === 0) {
+                        e.wardenSlamWindup = 0.78;
+                    }
+                }
+            } else if (e.isBoneWheel) {
                 e.wheelSpin = (e.wheelSpin || 0) + dt * 12;
                 if (d > 0) {
                     const laneWobble = Math.sin((this.gameTime || 0) * 0.006 + e.id) * e.wheelStrafeDir;
@@ -12197,7 +12783,9 @@ class DotsSurvivor {
                         e.bellHealCooldown = 3.0;
                         e.bellPulseTimer = 0.7;
                         let healed = 0;
-                        for (const ally of this.enemies) {
+                        const nearbyAllies = this.enemyGrid ? this.enemyGrid.getNearby(e.wx, e.wy, 430) : this.enemies;
+                        for (let ai = 0; ai < nearbyAllies.length; ai++) {
+                            const ally = nearbyAllies[ai];
                             if (ally === e || ally.isBoss || ally.health <= 0) continue;
                             const adx = ally.wx - e.wx;
                             const ady = ally.wy - e.wy;
@@ -12537,7 +13125,8 @@ class DotsSurvivor {
     }
 
     isProceduralEnemyType(type) {
-        return type === 'bone_wheel' || type === 'banshee' || type === 'void_lantern' || type === 'grave_bell';
+        return type === 'bone_wheel' || type === 'banshee' || type === 'void_lantern' || type === 'grave_bell'
+            || type === 'blood_stalker' || type === 'frost_sentinel' || type === 'plague_spitter' || type === 'abyssal_warden';
     }
 
     drawProceduralEnemy(ctx, e, sx, sy, alpha = 1) {
@@ -12645,6 +13234,122 @@ class DotsSurvivor {
             ctx.beginPath();
             ctx.arc(0, e.radius * 0.72 + Math.sin(t * 8) * 3, e.radius * 0.18, 0, Math.PI * 2);
             ctx.fill();
+        } else if (e.type === 'blood_stalker') {
+            const windup = Math.max(0, e.stalkerWindup || 0);
+            const dashing = (e.stalkerDashTimer || 0) > 0;
+            if (windup > 0) {
+                ctx.strokeStyle = `rgba(255, 46, 99, ${0.35 + (1 - windup) * 0.55})`;
+                ctx.lineWidth = 2.5;
+                ctx.setLineDash([8, 6]);
+                ctx.beginPath();
+                ctx.moveTo(0, 0);
+                ctx.lineTo(Math.cos(e.stalkerAngle) * 210, Math.sin(e.stalkerAngle) * 210);
+                ctx.stroke();
+                ctx.setLineDash([]);
+            }
+            ctx.rotate(dashing || windup > 0 ? e.stalkerAngle : Math.atan2(this.worldY - e.wy, this.worldX - e.wx));
+            ctx.fillStyle = e.hitFlash > 0 ? '#ffffff' : (dashing ? '#ff6b8b' : '#b91c3c');
+            ctx.beginPath();
+            ctx.moveTo(e.radius * 1.25, 0);
+            ctx.lineTo(-e.radius * 0.75, -e.radius * 0.9);
+            ctx.lineTo(-e.radius * 0.35, 0);
+            ctx.lineTo(-e.radius * 0.75, e.radius * 0.9);
+            ctx.closePath();
+            ctx.fill();
+            ctx.strokeStyle = '#ff8fa3';
+            ctx.lineWidth = 2;
+            ctx.stroke();
+            ctx.fillStyle = '#fff0f3';
+            ctx.beginPath();
+            ctx.arc(e.radius * 0.35, -e.radius * 0.22, 2.5, 0, Math.PI * 2);
+            ctx.arc(e.radius * 0.35, e.radius * 0.22, 2.5, 0, Math.PI * 2);
+            ctx.fill();
+        } else if (e.type === 'frost_sentinel') {
+            const bob = Math.sin(t * 4.5 + e.id) * 4;
+            const windup = Math.max(0, e.frostWindup || 0);
+            if (windup > 0) {
+                ctx.strokeStyle = `rgba(103, 232, 249, ${0.35 + windup * 0.55})`;
+                ctx.lineWidth = 2.5;
+                ctx.beginPath();
+                ctx.arc(0, bob, e.radius * (1.2 + windup * 1.2), 0, Math.PI * 2);
+                ctx.stroke();
+            }
+            // Orbiting crystal shards
+            for (let k = 0; k < 3; k++) {
+                const a = t * 2.8 + (k * Math.PI * 2) / 3;
+                ctx.fillStyle = '#bae6fd';
+                ctx.beginPath();
+                ctx.arc(Math.cos(a) * e.radius * 1.15, bob + Math.sin(a) * e.radius * 0.65, 3.5, 0, Math.PI * 2);
+                ctx.fill();
+            }
+            ctx.fillStyle = e.hitFlash > 0 ? '#ffffff' : '#0ea5e9';
+            ctx.beginPath();
+            ctx.moveTo(0, bob - e.radius * 1.2);
+            ctx.lineTo(e.radius * 0.8, bob);
+            ctx.lineTo(0, bob + e.radius * 1.2);
+            ctx.lineTo(-e.radius * 0.8, bob);
+            ctx.closePath();
+            ctx.fill();
+            ctx.strokeStyle = '#e0f2fe';
+            ctx.lineWidth = 2.5;
+            ctx.stroke();
+        } else if (e.type === 'plague_spitter') {
+            const pulse = 1 + Math.sin(t * 6 + e.id) * 0.1 + ((e.acidWindup || 0) > 0 ? 0.2 : 0);
+            ctx.fillStyle = e.hitFlash > 0 ? '#ffffff' : '#365314';
+            ctx.beginPath();
+            ctx.arc(0, 0, e.radius * 0.95, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.strokeStyle = '#84cc16';
+            ctx.lineWidth = 3;
+            ctx.stroke();
+            // Glowing acid sac
+            ctx.fillStyle = '#bef264';
+            ctx.beginPath();
+            ctx.arc(0, -e.radius * 0.18, e.radius * 0.52 * pulse, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.fillStyle = '#1a2e05';
+            ctx.beginPath();
+            ctx.arc(-e.radius * 0.25, e.radius * 0.2, 3, 0, Math.PI * 2);
+            ctx.arc(e.radius * 0.25, e.radius * 0.2, 3, 0, Math.PI * 2);
+            ctx.fill();
+        } else if (e.type === 'abyssal_warden') {
+            const slamW = Math.max(0, e.wardenSlamWindup || 0);
+            if (slamW > 0) {
+                const prog = 1 - slamW / 0.78;
+                ctx.strokeStyle = `rgba(192, 132, 252, ${0.35 + prog * 0.55})`;
+                ctx.lineWidth = 3;
+                ctx.beginPath();
+                ctx.arc(0, 0, 135, 0, Math.PI * 2);
+                ctx.stroke();
+                ctx.fillStyle = `rgba(168, 85, 247, ${0.12 + prog * 0.16})`;
+                ctx.beginPath();
+                ctx.arc(0, 0, 135 * prog, 0, Math.PI * 2);
+                ctx.fill();
+            }
+            // Heavy armored torso
+            ctx.fillStyle = e.hitFlash > 0 ? '#ffffff' : '#1e1033';
+            ctx.beginPath();
+            ctx.moveTo(0, -e.radius * 1.1);
+            ctx.lineTo(e.radius * 0.95, -e.radius * 0.35);
+            ctx.lineTo(e.radius * 0.75, e.radius * 0.95);
+            ctx.lineTo(-e.radius * 0.75, e.radius * 0.95);
+            ctx.lineTo(-e.radius * 0.95, -e.radius * 0.35);
+            ctx.closePath();
+            ctx.fill();
+            ctx.strokeStyle = '#c084fc';
+            ctx.lineWidth = 3;
+            ctx.stroke();
+            // Glowing visor
+            ctx.fillStyle = '#f0abfc';
+            ctx.fillRect(-e.radius * 0.38, -e.radius * 0.45, e.radius * 0.76, 5);
+            // Active void shield ring
+            if (e.wardenShieldActive) {
+                ctx.strokeStyle = 'rgba(192, 132, 252, 0.85)';
+                ctx.lineWidth = 4;
+                ctx.beginPath();
+                ctx.arc(0, 0, e.radius * 1.28, t * 2, t * 2 + Math.PI * 1.35);
+                ctx.stroke();
+            }
         }
 
         ctx.restore();
@@ -12709,6 +13414,7 @@ class DotsSurvivor {
         const procedural = this.isProceduralEnemyType(e.type);
         if (!hasSheet && !procedural) return;
         if (!this.enemyDeathAnims) this.enemyDeathAnims = [];
+        if (this.enemyDeathAnims.length >= 40) return; // Cap simultaneous death anims for steady FPS
         this.enemyDeathAnims.push({
             type: e.type,
             wx: e.wx,
@@ -12876,12 +13582,48 @@ class DotsSurvivor {
         }
 
         // Soul collection
-        let soulGain = e.isBoss ? 25 : 1;
+        let soulGain = e.isBoss ? 25 : (e.isAbyssalWarden ? 3 : 1);
         if (!e.isBoss && this.soulBountyKills > 0) {
             soulGain += 1;
             this.soulBountyKills--;
         }
+        if ((this._augBonusSoulChance || 0) > 0 && Math.random() < this._augBonusSoulChance) {
+            soulGain += 1;
+        }
         this.souls += soulGain;
+
+        // Bloodthirst Engine augment: kills grant stacking attack & move speed
+        if (this._augBloodthirst) {
+            this._augBloodthirstStacks = Math.min(15, (this._augBloodthirstStacks || 0) + 1);
+            this._augBloodthirstTimer = 4.0;
+        }
+
+        // Elemental Shatter augment: status-affected enemies detonate on death
+        if (this._augShatterNova && !e._shatterTriggered && (
+            (e.slowTimer || 0) > 0 || e.frozen || e.bonePitSlow ||
+            (e.sovereignBurn?.stacks || 0) > 0 ||
+            (e.demonicDecay?.stacks || 0) > 0 ||
+            (e.radiantMark?.stacks || 0) > 0 ||
+            (e.staticCharge?.stacks || 0) > 0
+        )) {
+            const shatterDmg = Math.min(1500, Math.max(35, Math.floor((e.maxHealth || 100) * 0.35)));
+            const nearShatter = this.enemyGrid ? this.enemyGrid.getNearby(e.wx, e.wy, 120) : this.enemies;
+            for (let si = 0; si < nearShatter.length; si++) {
+                const other = nearShatter[si];
+                if (other === e || other.health <= 0) continue;
+                const sdx = other.wx - e.wx, sdy = other.wy - e.wy;
+                if (sdx * sdx + sdy * sdy <= 110 * 110) {
+                    other._shatterTriggered = true;
+                    const dealt = this.applyArmorPen(shatterDmg, other);
+                    other.health -= dealt;
+                    other.hitFlash = 0.85;
+                    this.runDamageDealt = (this.runDamageDealt || 0) + dealt;
+                }
+            }
+            if (!this.shockwaveRings) this.shockwaveRings = [];
+            this.shockwaveRings.push({ x: sx, y: sy, radius: 10, maxRadius: 110, lifetime: 0.32, color: '#67e8f9' });
+            this.spawnParticles(sx, sy, '#67e8f9', 8);
+        }
 
         // Necromancer: Raise Dead - chance to raise killed enemy as ally
         if (this.raisedCorpses && !e.isBoss && !e.isRaised) {
@@ -13332,16 +14074,77 @@ class DotsSurvivor {
 
     applyArmorPen(damage, enemy) {
         if (!enemy || damage <= 0) return damage;
-        const armor = Math.max(0, enemy.armor || 0);
-        const pen = Math.max(0, this.armorPen || 0);
-        if (armor <= 0 || pen <= 0) return damage;
+        let out = damage;
 
-        // Enemy armor is baked into max HP, so armor pen reverses that EHP.
-        const effectiveArmor = Math.max(0, armor - pen);
-        const originalEhpMult = 1 + armor / 100;
-        const effectiveEhpMult = 1 + effectiveArmor / 100;
-        const adjusted = damage * (originalEhpMult / effectiveEhpMult);
-        return damage < 1 ? adjusted : Math.max(1, Math.floor(adjusted));
+        // Frost Core: apply chill & deal bonus damage vs slowed/frozen targets
+        if ((this._itemFrostCoreLevel || 0) > 0) {
+            const chillFactor = Math.max(0.4, 1 - (0.12 + 0.03 * this._itemFrostCoreLevel));
+            enemy.slowTimer = Math.max(enemy.slowTimer || 0, 2.2);
+            enemy.slowFactor = Math.min(enemy.slowFactor || 1, chillFactor);
+        }
+        if ((this._itemChillBonusDmg || 0) > 0 && ((enemy.slowTimer || 0) > 0 || enemy.frozen || enemy.bonePitSlow)) {
+            out *= (1 + this._itemChillBonusDmg);
+        }
+
+        // Executioner's Edge: bonus damage to low-HP targets (<45%)
+        if ((this._itemExecuteBonusDmg || 0) > 0 && enemy.maxHealth > 0 && (enemy.health / enemy.maxHealth) < 0.45) {
+            out *= (1 + this._itemExecuteBonusDmg);
+        }
+
+        // Juggernaut's Heart: bonus flat damage from Max HP (scaled down for rapid DoT ticks)
+        if (this._augJuggernaut && damage >= 4 && this.player) {
+            out += this.player.maxHealth * 0.05;
+        }
+
+        // Soul Siphon Engine: +1% damage per 12 souls held
+        if (this._augSoulSiphon && (this.souls || 0) > 0) {
+            out *= (1 + Math.min(1.5, (this.souls || 0) / 1200));
+        }
+
+        // Apex Predator: +45% damage vs Bosses & Elites, shaves Q/E cooldowns
+        if (this._augApexPredator && (enemy.isBoss || enemy.isElite || enemy.isAbyssalWarden)) {
+            out *= 1.45;
+            if (damage >= 5 && this.characterAbilities) {
+                if (this.characterAbilities.q.cooldown > 0) this.characterAbilities.q.cooldown = Math.max(0, this.characterAbilities.q.cooldown - 0.12);
+                if (this.characterAbilities.e.cooldown > 0) this.characterAbilities.e.cooldown = Math.max(0, this.characterAbilities.e.cooldown - 0.12);
+            }
+        }
+
+        // Abyssal Warden: active void shield mitigates 45% incoming damage
+        if (enemy.isAbyssalWarden && enemy.wardenShieldActive) {
+            out *= 0.55;
+        }
+
+        // Armor penetration
+        const armor = Math.max(0, enemy.armor || 0);
+        const pen = Math.min(100, Math.max(0, (this.armorPen || 0) + (this._itemArmorPenFlat || 0)));
+        if (armor > 0 && pen > 0) {
+            const effectiveArmor = Math.max(0, armor - pen);
+            const originalEhpMult = 1 + armor / 100;
+            const effectiveEhpMult = 1 + effectiveArmor / 100;
+            out *= (originalEhpMult / effectiveEhpMult);
+        }
+
+        // Reaper's Toll: execute non-boss enemies below 15% HP
+        if (this._augReapersToll && !enemy.isBoss && enemy.maxHealth > 0 && enemy.health > 0 && (enemy.health - out) / enemy.maxHealth < 0.15) {
+            out = enemy.health + 1;
+            if (this.characterAbilities) {
+                if (this.characterAbilities.q.cooldown > 0) this.characterAbilities.q.cooldown = Math.max(0, this.characterAbilities.q.cooldown - 0.35);
+                if (this.characterAbilities.e.cooldown > 0) this.characterAbilities.e.cooldown = Math.max(0, this.characterAbilities.e.cooldown - 0.35);
+            }
+        }
+
+        // Vampiric Fang lifesteal (throttled lightly via fractional accumulator)
+        if ((this._itemLifestealPct || 0) > 0 && out > 0) {
+            this._vampHealAccum = (this._vampHealAccum || 0) + out * this._itemLifestealPct;
+            if (this._vampHealAccum >= 2) {
+                const healAmt = Math.floor(this._vampHealAccum);
+                this._vampHealAccum -= healAmt;
+                this.healPlayer(healAmt);
+            }
+        }
+
+        return damage < 1 ? out : Math.max(1, Math.floor(out));
     }
 
     updateSkulls(dt) {
@@ -14229,20 +15032,24 @@ class DotsSurvivor {
         }
     }
 
-    // Character Abilities: Update cooldowns
+    // Character Abilities: Update cooldowns (scaled by Ability Haste)
     updateCharacterAbilities(dt) {
         if (!this.characterAbilities) return;
+        const hasteMult = 1 + Math.min(1.25, (this._itemAbilityHaste || 0) + (this._augAbilityHasteBonus || 0));
+        const effDt = dt * hasteMult;
 
         if (this.characterAbilities.q.cooldown > 0) {
-            this.characterAbilities.q.cooldown -= dt;
+            this.characterAbilities.q.cooldown -= effDt;
             if (this.characterAbilities.q.cooldown <= 0) {
+                this.characterAbilities.q.cooldown = 0;
                 this.characterAbilities.q.ready = true;
             }
         }
 
         if (this.characterAbilities.e.cooldown > 0) {
-            this.characterAbilities.e.cooldown -= dt;
+            this.characterAbilities.e.cooldown -= effDt;
             if (this.characterAbilities.e.cooldown <= 0) {
+                this.characterAbilities.e.cooldown = 0;
                 this.characterAbilities.e.ready = true;
             }
         }
@@ -14284,6 +15091,205 @@ class DotsSurvivor {
         if (this.seraphicAegisVisual) {
             this.seraphicAegisVisual.timer -= dt;
             if (this.seraphicAegisVisual.timer <= 0) this.seraphicAegisVisual = null;
+        }
+    }
+
+    // ========== STORMCALLER COMBAT ENGINE ==========
+    applyStaticCharge(enemy, stacks = 1) {
+        if (!enemy || enemy.health <= 0) return;
+        if (!enemy.staticCharge) enemy.staticCharge = { stacks: 0, timer: 4 };
+        enemy.staticCharge.stacks = Math.min(5, enemy.staticCharge.stacks + stacks);
+        enemy.staticCharge.timer = 4;
+    }
+
+    addStormStatic(amount = 1) {
+        if (this.selectedClass?.id !== 'stormcaller') return;
+        const mult = (this.maelstromTimer || 0) > 0 ? 2 : 1;
+        this.passiveStacks = (this.passiveStacks || 0) + amount * mult;
+        const thresh = this.stormStrikeThreshold || 10;
+        this._stormStaticCharge = (this._stormStaticCharge || 0) + amount * mult;
+        if (this._stormStaticCharge >= thresh) {
+            this._stormStaticCharge -= thresh;
+            this.triggerStormcallerStrike();
+        }
+    }
+
+    triggerStormcallerStrike(forcedTarget = null) {
+        let target = forcedTarget;
+        if (!target && this.enemyGrid) {
+            const near = this.enemyGrid.getNearby(this.worldX, this.worldY, 460);
+            let bestScore = Infinity;
+            for (let i = 0; i < near.length; i++) {
+                const e = near[i];
+                if (e.health <= 0) continue;
+                const dSq = (e.wx - this.worldX) ** 2 + (e.wy - this.worldY) ** 2;
+                const score = e.staticCharge?.stacks > 0 ? dSq * 0.4 : dSq;
+                if (score < bestScore) { bestScore = score; target = e; }
+            }
+        }
+        if (!target) return;
+
+        const base = ((this.weapons?.bullet?.damage || 10) + (this._itemDmgFlat || 0)) * (this.damageMultiplier || 1) * (this._itemDmgMult || 1);
+        const mageMult = this._itemMagePowerMult || 1;
+        const strikes = this.stormcallerSupercell ? 2 : 1;
+        const strikeRadius = this.stormcallerSupercell ? 140 : 105;
+        const strikeDmg = Math.floor(base * 2.6 * (this.stormStrikeDmgMult || 1) * mageMult);
+
+        for (let s = 0; s < strikes; s++) {
+            const ox = target.wx + (s === 1 ? (Math.random() - 0.5) * 44 : 0);
+            const oy = target.wy + (s === 1 ? (Math.random() - 0.5) * 44 : 0);
+            if (!this.skyStrikes) this.skyStrikes = [];
+            this.skyStrikes.push({ wx: ox, wy: oy, radius: strikeRadius, timer: 0.34, maxTimer: 0.34 });
+
+            const near = this.enemyGrid ? this.enemyGrid.getNearby(ox, oy, strikeRadius + 30) : this.enemies;
+            for (let i = 0; i < near.length; i++) {
+                const e = near[i];
+                if (e.health <= 0) continue;
+                const dx = e.wx - ox, dy = e.wy - oy;
+                if (dx * dx + dy * dy <= (strikeRadius + e.radius) * (strikeRadius + e.radius)) {
+                    const bonus = 1 + (e.staticCharge?.stacks || 0) * 0.12;
+                    const dealt = this.applyArmorPen(Math.floor(strikeDmg * bonus), e);
+                    e.health -= dealt;
+                    e.hitFlash = 1;
+                    this.runDamageDealt = (this.runDamageDealt || 0) + dealt;
+                    this.applyStaticCharge(e, 1);
+                }
+            }
+        }
+
+        // Grant movement speed burst from Tempest Conduit
+        this.stormSpeedBurstTimer = this.stormSpeedBurstMax || 2.0;
+        const sx = this.player.x + (target.wx - this.worldX);
+        const sy = this.player.y + (target.wy - this.worldY);
+        this.spawnParticles(sx, sy, '#38bdf8', 14);
+        this.triggerScreenShake(3.5, 0.12);
+    }
+
+    fireArcBolt() {
+        const range = Math.floor((this.arcBoltRange || 460) * (this._itemRangeMult || 1));
+        const base = ((this.weapons?.bullet?.damage || 10) + (this._itemDmgFlat || 0)) * (this.damageMultiplier || 1) * (this._itemDmgMult || 1);
+        const boltDmg = Math.floor(base * 1.15 * (this.arcBoltDmgMult || 1));
+        const critChance = (this.weapons.bullet.critChance || 0.05) + (this.critChanceBonus || 0) + (this._itemCritFlat || 0);
+        const isCrit = Math.random() < critChance;
+        const critMult = (this.weapons.bullet.critMultiplier || 2.0) + (this._itemCritDmgFlat || 0);
+        const finalDmg = isCrit ? Math.floor(boltDmg * critMult) : boltDmg;
+        const jumps = 2 + (this._itemSlashMultiplier || 0) + (this.arcBoltBonusChains || 0);
+
+        const hits = this.triggerStormChain(this.worldX, this.worldY, finalDmg, jumps, isCrit ? '#f0f9ff' : '#38bdf8', true);
+        if (hits > 0) {
+            this.playSound('shoot');
+            this.addStormStatic(hits);
+            if (isCrit && this._augCritOverload && !this.shockwaveRings) this.shockwaveRings = [];
+            if (isCrit && this._augCritOverload) {
+                this.shockwaveRings.push({ x: this.player.x, y: this.player.y, radius: 12, maxRadius: 95, lifetime: 0.25, color: '#38bdf8' });
+            }
+        }
+    }
+
+    updateStormcaller(dt) {
+        if (this.selectedClass?.id !== 'stormcaller') return;
+
+        // Movement builds Static (1 Static per 90px moved)
+        const mdx = this.worldX - (this._stormLastWX ?? this.worldX);
+        const mdy = this.worldY - (this._stormLastWY ?? this.worldY);
+        this._stormLastWX = this.worldX;
+        this._stormLastWY = this.worldY;
+        this._stormMoveAccum = (this._stormMoveAccum || 0) + Math.hypot(mdx, mdy);
+        if (this._stormMoveAccum >= 90) {
+            const ticks = Math.floor(this._stormMoveAccum / 90);
+            this._stormMoveAccum -= ticks * 90;
+            this.addStormStatic(ticks);
+        }
+
+        // Tempest speed burst timer
+        if ((this.stormSpeedBurstTimer || 0) > 0) {
+            this.stormSpeedBurstTimer = Math.max(0, this.stormSpeedBurstTimer - dt);
+        }
+
+        // Decay static charges on enemies
+        for (let i = 0; i < this.enemies.length; i++) {
+            const sc = this.enemies[i].staticCharge;
+            if (sc && sc.stacks > 0) {
+                sc.timer -= dt;
+                if (sc.timer <= 0) { sc.stacks = 0; sc.timer = 0; }
+            }
+        }
+
+        // Update Volt Dash Storm Rifts
+        if (this.stormRifts && this.stormRifts.length > 0) {
+            const base = ((this.weapons?.bullet?.damage || 10) + (this._itemDmgFlat || 0)) * (this.damageMultiplier || 1) * (this._itemDmgMult || 1);
+            const mageMult = this._itemMagePowerMult || 1;
+            for (let i = this.stormRifts.length - 1; i >= 0; i--) {
+                const r = this.stormRifts[i];
+                r.timer -= dt;
+                r.tickTimer -= dt;
+                if (r.tickTimer <= 0) {
+                    r.tickTimer = 0.35;
+                    const midX = (r.x1 + r.x2) * 0.5, midY = (r.y1 + r.y2) * 0.5;
+                    const halfLen = Math.hypot(r.x2 - r.x1, r.y2 - r.y1) * 0.5 + 70;
+                    const near = this.enemyGrid ? this.enemyGrid.getNearby(midX, midY, halfLen) : this.enemies;
+                    const riftDmg = Math.floor(base * 0.85 * (this.voltDashDmgMult || 1) * mageMult);
+                    const segDx = r.x2 - r.x1, segDy = r.y2 - r.y1;
+                    const segLenSq = Math.max(1, segDx * segDx + segDy * segDy);
+                    for (let ei = 0; ei < near.length; ei++) {
+                        const e = near[ei];
+                        if (e.health <= 0) continue;
+                        const t = Math.max(0, Math.min(1, ((e.wx - r.x1) * segDx + (e.wy - r.y1) * segDy) / segLenSq));
+                        const cx = r.x1 + segDx * t, cy = r.y1 + segDy * t;
+                        const distSq = (e.wx - cx) ** 2 + (e.wy - cy) ** 2;
+                        if (distSq <= (52 + e.radius) ** 2) {
+                            const dealt = this.applyArmorPen(riftDmg, e);
+                            e.health -= dealt;
+                            e.hitFlash = 0.7;
+                            this.runDamageDealt = (this.runDamageDealt || 0) + dealt;
+                            this.applyStaticCharge(e, 1);
+                        }
+                    }
+                }
+                if (r.timer <= 0) {
+                    this.stormRifts[i] = this.stormRifts[this.stormRifts.length - 1];
+                    this.stormRifts.pop();
+                }
+            }
+        }
+
+        // Update Maelstrom Call (E ultimate)
+        if ((this.maelstromTimer || 0) > 0) {
+            this.maelstromTimer -= dt;
+            this.maelstromTickTimer = (this.maelstromTickTimer || 0) - dt;
+            if (this.maelstromTickTimer <= 0) {
+                this.maelstromTickTimer = 0.35;
+                const rad = this.maelstromRadius || 230;
+                const base = ((this.weapons?.bullet?.damage || 10) + (this._itemDmgFlat || 0)) * (this.damageMultiplier || 1) * (this._itemDmgMult || 1);
+                const mageMult = this._itemMagePowerMult || 1;
+                const zapDmg = Math.floor(base * 1.45 * (this.maelstromDmgMult || 1) * mageMult);
+                const near = this.enemyGrid ? this.enemyGrid.getNearby(this.worldX, this.worldY, rad + 30) : this.enemies;
+                for (let i = 0; i < near.length; i++) {
+                    const e = near[i];
+                    if (e.health <= 0) continue;
+                    const dx = e.wx - this.worldX, dy = e.wy - this.worldY;
+                    if (dx * dx + dy * dy <= (rad + e.radius) * (rad + e.radius)) {
+                        e.slowTimer = Math.max(e.slowTimer || 0, 0.7);
+                        e.slowFactor = Math.min(e.slowFactor || 1, 0.65);
+                    }
+                }
+                const bolts = this.maelstromTwinBolts ? 2 : 1;
+                for (let b = 0; b < bolts; b++) {
+                    const hits = this.triggerStormChain(this.worldX, this.worldY, zapDmg, 3, '#a5f3fc', true);
+                    if (hits > 0) this.addStormStatic(1);
+                }
+            }
+        }
+
+        // Tick sky strike visuals
+        if (this.skyStrikes && this.skyStrikes.length > 0) {
+            for (let i = this.skyStrikes.length - 1; i >= 0; i--) {
+                this.skyStrikes[i].timer -= dt;
+                if (this.skyStrikes[i].timer <= 0) {
+                    this.skyStrikes[i] = this.skyStrikes[this.skyStrikes.length - 1];
+                    this.skyStrikes.pop();
+                }
+            }
         }
     }
 
@@ -15341,6 +16347,72 @@ class DotsSurvivor {
                 ability.cooldown = ability.maxCooldown;
             }
         }
+        // ========== STORMCALLER ABILITIES ==========
+        else if (classId === 'stormcaller') {
+            if (abilityKey === 'q') {
+                const dist = this.voltDashDistance || 220;
+                let dx = 0, dy = 0;
+                if (this.keys['w'] || this.keys['arrowup']) dy -= 1;
+                if (this.keys['s'] || this.keys['arrowdown']) dy += 1;
+                if (this.keys['a'] || this.keys['arrowleft']) dx -= 1;
+                if (this.keys['d'] || this.keys['arrowright']) dx += 1;
+                if (dx === 0 && dy === 0) {
+                    const near = this.enemyGrid ? this.enemyGrid.getNearby(this.worldX, this.worldY, 450) : this.enemies;
+                    let nearest = null, nd = Infinity;
+                    for (let i = 0; i < near.length; i++) {
+                        const e = near[i];
+                        if (e.health <= 0) continue;
+                        const dSq = (e.wx - this.worldX) ** 2 + (e.wy - this.worldY) ** 2;
+                        if (dSq < nd) { nd = dSq; nearest = e; }
+                    }
+                    if (nearest) {
+                        dx = nearest.wx - this.worldX;
+                        dy = nearest.wy - this.worldY;
+                    } else {
+                        dx = 1; dy = 0;
+                    }
+                }
+                const len = Math.max(1, Math.hypot(dx, dy));
+                const oldX = this.worldX, oldY = this.worldY;
+                let nx = oldX + (dx / len) * dist;
+                let ny = oldY + (dy / len) * dist;
+                if (this.mapBounds) {
+                    nx = Math.max(this.mapBounds.minX + 40, Math.min(this.mapBounds.maxX - 40, nx));
+                    ny = Math.max(this.mapBounds.minY + 40, Math.min(this.mapBounds.maxY - 40, ny));
+                }
+                this.worldX = nx;
+                this.worldY = ny;
+                this.player.invincibleTime = Math.max(this.player.invincibleTime || 0, 0.45);
+                if (!this.stormRifts) this.stormRifts = [];
+                this.stormRifts.push({
+                    x1: oldX, y1: oldY, x2: nx, y2: ny,
+                    timer: this.voltDashRiftDuration || 2.5,
+                    maxTimer: this.voltDashRiftDuration || 2.5,
+                    tickTimer: 0
+                });
+                this.addStormStatic(4);
+                if (this.voltDashArrivalStrike) this.triggerStormcallerStrike();
+                this.playSound('shoot');
+                this.triggerScreenShake(5, 0.16);
+                this.spawnParticles(this.player.x, this.player.y, '#38bdf8', 22);
+                this.addDamageNumber(this.player.x, this.player.y - 38, '⚡ VOLT DASH', '#7dd3fc', { isText: true, scale: 1.1, lifetime: 1.0 });
+                ability.ready = false;
+                ability.cooldown = ability.maxCooldown;
+            }
+            else if (abilityKey === 'e') {
+                this.maelstromTimer = this.maelstromDuration || 6;
+                this.maelstromTickTimer = 0;
+                this.stormSpeedBurstTimer = Math.max(this.stormSpeedBurstTimer || 0, 3.0);
+                this.playSound('levelup');
+                this.triggerScreenShake(8, 0.28);
+                this.spawnParticles(this.player.x, this.player.y, '#a5f3fc', 32);
+                if (!this.shockwaveRings) this.shockwaveRings = [];
+                this.shockwaveRings.push({ x: this.player.x, y: this.player.y, radius: 16, maxRadius: this.maelstromRadius || 230, lifetime: 0.5, color: '#38bdf8' });
+                this.addDamageNumber(this.player.x, this.player.y - 44, '🌩️ MAELSTROM CALL!', '#a5f3fc', { isText: true, scale: 1.35, lifetime: 1.4 });
+                ability.ready = false;
+                ability.cooldown = ability.maxCooldown;
+            }
+        }
         // ========== VOID BLADE (AZURA) ABILITIES ==========
         else if (classId === 'void_blade') {
             if (abilityKey === 'q') {
@@ -15495,6 +16567,27 @@ class DotsSurvivor {
                 ability.cooldown = ability.maxCooldown;
             }
         }
+
+        // Twin Echo augment: casting any Q/E ability triggers a resonant shockwave burst
+        if (!ability.ready && this._augTwinEcho && this.enemyGrid) {
+            const base = ((this.weapons?.bullet?.damage || 10) + (this._itemDmgFlat || 0)) * (this.damageMultiplier || 1) * (this._itemDmgMult || 1);
+            const echoDmg = Math.floor(base * 2.4 * (this._itemMagePowerMult || 1));
+            const echoR = 210;
+            const near = this.enemyGrid.getNearby(this.worldX, this.worldY, echoR + 30);
+            for (let i = 0; i < near.length; i++) {
+                const e = near[i];
+                if (e.health <= 0) continue;
+                const dx = e.wx - this.worldX, dy = e.wy - this.worldY;
+                if (dx * dx + dy * dy <= (echoR + e.radius) * (echoR + e.radius)) {
+                    const dealt = this.applyArmorPen(echoDmg, e);
+                    e.health -= dealt;
+                    e.hitFlash = 0.9;
+                    this.runDamageDealt = (this.runDamageDealt || 0) + dealt;
+                }
+            }
+            if (!this.shockwaveRings) this.shockwaveRings = [];
+            this.shockwaveRings.push({ x: this.player.x, y: this.player.y, radius: 14, maxRadius: echoR, lifetime: 0.42, color: '#e879f9' });
+        }
     }
 
     updateActiveMinions(dt) {
@@ -15566,6 +16659,10 @@ class DotsSurvivor {
         if (this.pyreMomentumBonus > 0) {
             effectiveFireRate = effectiveFireRate * (1 - this.pyreMomentumBonus);
         }
+        // Bloodthirst Engine augment: stacking attack speed
+        if (this._augBloodthirst && (this._augBloodthirstStacks || 0) > 0) {
+            effectiveFireRate = effectiveFireRate / (1 + this._augBloodthirstStacks * 0.025);
+        }
 
         if (now - w.lastFired < effectiveFireRate) return;
         w.lastFired = now;
@@ -15587,6 +16684,10 @@ class DotsSurvivor {
         }
         if (attackId === 'light_slash') {
             this.fireLightSlash();
+            return;
+        }
+        if (attackId === 'arc_bolt') {
+            this.fireArcBolt();
             return;
         }
 
@@ -17048,6 +18149,12 @@ class DotsSurvivor {
                 this.pendingEnhancementRunes++;
                 this.lastEnhancementRuneLevel = this.player.level;
             }
+
+            // Run Augment Draft every 4 levels (Silver / Gold / Prismatic)
+            if (this.player.level % 4 === 0 && this.player.level !== this.lastAugmentLevel) {
+                this.pendingAugments = (this.pendingAugments || 0) + 1;
+                this.lastAugmentLevel = this.player.level;
+            }
         }
     }
 
@@ -17214,7 +18321,7 @@ class DotsSurvivor {
                     this.pendingEnhancementRunes = Math.max(0, this.pendingEnhancementRunes - 1);
 
                     // Determine if we should unpause
-                    if (this.pendingEnhancementRunes > 0 || this.pendingUpgrades > 0) {
+                    if (this.pendingEnhancementRunes > 0 || (this.pendingAugments || 0) > 0 || this.pendingUpgrades > 0) {
                         // More menus pending — stay paused, game loop will show next
                     } else {
                         this.gamePaused = false;
@@ -17267,6 +18374,8 @@ class DotsSurvivor {
         let dmgMult = 1, dmgFlat = 0, critFlat = 0, atkSpdMult = 1, moveSpdFlat = 0;
         let fortuneMult = 1, magePowerMult = 1, hpFlat = 0, hpPctMult = 1, drPct = 0, slashMult = 0;
         let ccrPct = 0, regenFlat = 0, healPct = 0, shieldMaxFlat = 0;
+        let stormCoilLevel = 0, lifestealPct = 0, critDmgFlat = 0, frostCoreLevel = 0;
+        let chillBonusDmg = 0, executeBonusDmg = 0, armorPenFlat = 0, abilityHastePct = 0, rangePct = 0, thornsLevel = 0;
         for (const it of this.inventory) {
             const def = ITEM_DEFS[it.id]; if (!def) continue;
             const s = def.statsAt(it.level);
@@ -17285,29 +18394,48 @@ class DotsSurvivor {
             healPct       += s.healPct || 0;
             shieldMaxFlat += s.shieldMaxFlat || 0;
             slashMult     += s.slashMultiplier || 0;
+            stormCoilLevel  += s.stormCoilLevel || 0;
+            lifestealPct    += s.lifestealPct || 0;
+            critDmgFlat     += s.critDmgFlat || 0;
+            frostCoreLevel  += s.frostCoreLevel || 0;
+            chillBonusDmg   += s.chillBonusDmg || 0;
+            executeBonusDmg += s.executeBonusDmg || 0;
+            armorPenFlat    += s.armorPenFlat || 0;
+            abilityHastePct += s.abilityHastePct || 0;
+            rangePct        += s.rangePct || 0;
+            thornsLevel     += s.thornsLevel || 0;
         }
         this._itemDmgMult = dmgMult;
         this._itemDmgFlat = dmgFlat;
         this._itemCritFlat = critFlat;
         this._itemAtkSpdMult = atkSpdMult;
         this._itemMoveSpdFlat = moveSpdFlat;
-        this._itemFortuneMult = fortuneMult;
+        this._itemFortuneMult = fortuneMult * (this._augXpMult || 1);
         this._itemMagePowerMult = magePowerMult;
         this._itemHpFlat = hpFlat;
-        // Diminishing returns toward a 75% asymptote so stacking Iron Charm
-        // never makes the player invincible. Each level gives less than the
-        // previous: Lv5 ≈ 14%, Lv10 ≈ 25%, Lv30 ≈ 52%, never reaches 75%.
-        // raw = sum of all per-level deltas; eff = 0.75 × (1 − e^(−raw / 0.75)).
         const dimReturn = (raw, cap = 0.75) => cap * (1 - Math.exp(-raw / cap));
         this._itemDrPct = dimReturn(drPct, 0.75);
         this._itemCcrPct = dimReturn(ccrPct, 0.75);
         this._itemRegenFlat = regenFlat;
         this._itemHealMult = 1 + healPct;
         this._itemSlashMultiplier = slashMult;
+        this._itemStormCoilLevel = stormCoilLevel;
+        this._itemLifestealPct = Math.min(0.25, lifestealPct);
+        this._itemCritDmgFlat = critDmgFlat;
+        this._itemFrostCoreLevel = frostCoreLevel;
+        this._itemChillBonusDmg = chillBonusDmg;
+        this._itemExecuteBonusDmg = executeBonusDmg;
+        this._itemArmorPenFlat = armorPenFlat;
+        this._itemAbilityHaste = dimReturn(abilityHastePct, 1.2);
+        this._itemRangeMult = 1 + Math.min(0.8, rangePct);
+        this._itemThornsLevel = thornsLevel;
         // Update shield maximum; fill the shield up to its new cap when it grows.
         const oldMax = this.shieldMaxHp || 0;
-        this.shieldMaxHp = shieldMaxFlat;
-        if (this.shieldMaxHp > oldMax) this.shieldHp = Math.min(this.shieldMaxHp, (this.shieldHp || 0) + (this.shieldMaxHp - oldMax));
+        const aegisCap = this._augAegisConversion && this.player ? Math.floor(this.player.maxHealth * 0.4) : 0;
+        this.shieldMaxHp = Math.max(aegisCap, shieldMaxFlat + (this._kitBaseShield || 0));
+        if (this.shieldMaxHp > oldMax && shieldMaxFlat + (this._kitBaseShield || 0) > oldMax) {
+            this.shieldHp = Math.min(this.shieldMaxHp, (this.shieldHp || 0) + (this.shieldMaxHp - oldMax));
+        }
         // Plumb item-derived CC reduction and regen into the existing player fields
         this.ccReduction = Math.max(this.ccReduction || 0, this._itemCcrPct);
 
@@ -17379,14 +18507,21 @@ class DotsSurvivor {
     }
 
     // Centralized heal entry point. Applies the Radiant Aegis healing %
-    // multiplier and tracks total healing for the post-run summary.
+    // multiplier, optional Aegis Conversion overheal-to-barrier, and tracks total healing.
     healPlayer(amount) {
         if (!this.player || amount <= 0) return 0;
         const mult = this._itemHealMult || 1;
+        const effective = amount * mult;
         const before = this.player.health;
-        const target = Math.min(this.player.maxHealth, before + amount * mult);
+        const target = Math.min(this.player.maxHealth, before + effective);
         const actualHealed = Math.max(0, target - before);
+        const overheal = Math.max(0, effective - actualHealed);
         this.player.health = target;
+        if (overheal > 0 && this._augAegisConversion) {
+            const cap = Math.max(this.shieldMaxHp || 0, Math.floor(this.player.maxHealth * 0.4));
+            this.shieldMaxHp = cap;
+            this.shieldHp = Math.min(cap, (this.shieldHp || 0) + overheal * 0.6);
+        }
         this.runHealingReceived = (this.runHealingReceived || 0) + actualHealed;
         return actualHealed;
     }
@@ -17537,7 +18672,7 @@ class DotsSurvivor {
         const overlay = document.getElementById('shop-overlay');
         if (overlay) overlay.remove();
         this.shopOpen = false;
-        if (this.pendingUpgrades <= 0 && (this.pendingEnhancementRunes || 0) <= 0) {
+        if (this.pendingUpgrades <= 0 && (this.pendingEnhancementRunes || 0) <= 0 && (this.pendingAugments || 0) <= 0) {
             this.gamePaused = false;
         }
     }
@@ -17641,22 +18776,25 @@ class DotsSurvivor {
                 this.slowPulseTimer = 0;
                 const dmg = Math.floor((this.slowPulseDmg || 30) * dmgScale);
                 this.activeSlowPulses.push({ x: this.player.x, y: this.player.y, radius: 0, maxRadius: 240, timer: 0.6, maxTimer: 0.6 });
-                // Apply damage + slow to all enemies in radius
-                for (const e of this.enemies) {
+                // Apply damage + slow to nearby enemies via spatial grid
+                const nearbySlow = this.enemyGrid ? this.enemyGrid.getNearby(this.worldX, this.worldY, 260) : this.enemies;
+                for (let si = 0; si < nearbySlow.length; si++) {
+                    const e = nearbySlow[si];
                     if (e.health <= 0) continue;
                     const dx = e.wx - this.worldX, dy = e.wy - this.worldY;
                     if (dx * dx + dy * dy > 240 * 240) continue;
                     const adjustedDmg = this.applyArmorPen(dmg, e);
                     e.health -= adjustedDmg;
                     e.hitFlash = 1;
-                    e.slowTimer = 2; // 2s slow
-                    e.slowFactor = 0.5;
+                    e.slowTimer = Math.max(e.slowTimer || 0, 2); // 2s slow
+                    e.slowFactor = Math.min(e.slowFactor || 1, 0.5);
                     const sx = this.player.x + dx, sy = this.player.y + dy;
                     this.damageNumbers.push({ x: sx, y: sy - 14, value: adjustedDmg, lifetime: 0.5, color: '#7be3ff', scale: 0.95 });
                 }
             }
             // Fade slow on enemies
-            for (const e of this.enemies) {
+            for (let si = 0; si < this.enemies.length; si++) {
+                const e = this.enemies[si];
                 if (e.slowTimer > 0) e.slowTimer -= dt;
             }
         }
@@ -17664,39 +18802,45 @@ class DotsSurvivor {
         // Tick beam visuals
         for (let i = this.activeBeams.length - 1; i >= 0; i--) {
             this.activeBeams[i].timer -= dt;
-            if (this.activeBeams[i].timer <= 0) this.activeBeams.splice(i, 1);
+            if (this.activeBeams[i].timer <= 0) {
+                this.activeBeams[i] = this.activeBeams[this.activeBeams.length - 1];
+                this.activeBeams.pop();
+            }
         }
         // Tick slow-pulse ring expansion
         for (let i = this.activeSlowPulses.length - 1; i >= 0; i--) {
             const p = this.activeSlowPulses[i];
             p.timer -= dt;
             p.radius = p.maxRadius * (1 - p.timer / p.maxTimer);
-            if (p.timer <= 0) this.activeSlowPulses.splice(i, 1);
+            if (p.timer <= 0) {
+                this.activeSlowPulses[i] = this.activeSlowPulses[this.activeSlowPulses.length - 1];
+                this.activeSlowPulses.pop();
+            }
         }
 
-        // Blood Swords — orbiting damage (only update positions; collision below)
+        // Blood Swords — orbiting damage (uses spatial grid, no leaking Map)
         if ((this.bloodSwordsBought || 0) > 0) {
             this._bsAngle = (this._bsAngle || 0) + dt * 2.5;
             const swordDmg = Math.floor(35 * dmgScale);
             const N = this.bloodSwordsBought;
+            const nearbySwords = this.enemyGrid ? this.enemyGrid.getNearby(this.worldX, this.worldY, 175) : this.enemies;
             for (let i = 0; i < N; i++) {
                 const ang = this._bsAngle + (i / N) * Math.PI * 2;
-                const sx = this.player.x + Math.cos(ang) * 110;
-                const sy = this.player.y + Math.sin(ang) * 110;
-                // Damage tick — touch any enemy within 26px (1s per-enemy cooldown)
-                if (!this._bsHitCD) this._bsHitCD = new Map();
-                for (const e of this.enemies) {
+                const swx = this.worldX + Math.cos(ang) * 110;
+                const swy = this.worldY + Math.sin(ang) * 110;
+                for (let ei = 0; ei < nearbySwords.length; ei++) {
+                    const e = nearbySwords[ei];
                     if (e.health <= 0) continue;
-                    const ex = this.player.x + (e.wx - this.worldX);
-                    const ey = this.player.y + (e.wy - this.worldY);
-                    const dx = ex - sx, dy = ey - sy;
-                    if (dx * dx + dy * dy > (26 + e.radius) * (26 + e.radius)) continue;
-                    const last = this._bsHitCD.get(e) || 0;
-                    if (this.gameTime - last < 800) continue;
-                    this._bsHitCD.set(e, this.gameTime);
+                    const dx = e.wx - swx, dy = e.wy - swy;
+                    const hitR = 26 + e.radius;
+                    if (dx * dx + dy * dy > hitR * hitR) continue;
+                    if (this.gameTime - (e._bsLastHit || -9999) < 800) continue;
+                    e._bsLastHit = this.gameTime;
                     const adjustedSwordDmg = this.applyArmorPen(swordDmg, e);
                     e.health -= adjustedSwordDmg;
                     e.hitFlash = 1;
+                    const ex = this.player.x + (e.wx - this.worldX);
+                    const ey = this.player.y + (e.wy - this.worldY);
                     this.damageNumbers.push({ x: ex, y: ey - 12, value: adjustedSwordDmg, lifetime: 0.45, color: '#ff5555', scale: 0.9 });
                 }
             }
@@ -17780,6 +18924,324 @@ class DotsSurvivor {
         }
     }
 
+    // ─── RUN AUGMENT DRAFT & SYNERGY ENGINE ─────────────────────────────────
+    triggerStormChain(originWx, originWy, baseDamage, maxJumps = 3, color = '#38bdf8', applyStatic = false) {
+        if (!this.enemyGrid || maxJumps <= 0) return 0;
+        const hitSet = new Set();
+        let curWx = originWx, curWy = originWy;
+        let hits = 0;
+        if (!this._stormArcs) this._stormArcs = [];
+        for (let jump = 0; jump < maxJumps; jump++) {
+            const near = this.enemyGrid.getNearby(curWx, curWy, jump === 0 ? 440 : 250);
+            let best = null, bestDSq = Infinity;
+            for (let i = 0; i < near.length; i++) {
+                const e = near[i];
+                if (e.health <= 0 || hitSet.has(e)) continue;
+                const dx = e.wx - curWx, dy = e.wy - curWy;
+                const dSq = dx * dx + dy * dy;
+                if (dSq < bestDSq) { bestDSq = dSq; best = e; }
+            }
+            if (!best) break;
+            hitSet.add(best);
+            const jumpDmg = Math.max(1, Math.floor(baseDamage * Math.pow(0.88, jump)));
+            const dealt = this.applyArmorPen(jumpDmg, best);
+            best.health -= dealt;
+            best.hitFlash = 0.85;
+            this.runDamageDealt = (this.runDamageDealt || 0) + dealt;
+            if (applyStatic && this.applyStaticCharge) this.applyStaticCharge(best, 1);
+            this._stormArcs.push({
+                x1: curWx, y1: curWy,
+                x2: best.wx, y2: best.wy,
+                color, timer: 0.22, maxTimer: 0.22
+            });
+            curWx = best.wx; curWy = best.wy;
+            hits++;
+        }
+        return hits;
+    }
+
+    updateRunAugments(dt) {
+        if (!this.player || this.player.health <= 0) return;
+        if (this._thornsCooldown > 0) this._thornsCooldown -= dt;
+
+        // Tick lightning arc visuals
+        if (this._stormArcs && this._stormArcs.length > 0) {
+            for (let i = this._stormArcs.length - 1; i >= 0; i--) {
+                this._stormArcs[i].timer -= dt;
+                if (this._stormArcs[i].timer <= 0) {
+                    this._stormArcs[i] = this._stormArcs[this._stormArcs.length - 1];
+                    this._stormArcs.pop();
+                }
+            }
+        }
+
+        const atkBase = ((this.weapons?.bullet?.damage || 10) + (this._itemDmgFlat || 0)) * (this.damageMultiplier || 1) * (this._itemDmgMult || 1);
+        const mageMult = this._itemMagePowerMult || 1;
+
+        // Storm Coil inventory item: periodic chain lightning
+        if ((this._itemStormCoilLevel || 0) > 0) {
+            const lvl = this._itemStormCoilLevel;
+            const interval = Math.max(0.55, 1.85 - lvl * 0.11);
+            this._stormCoilTimer = (this._stormCoilTimer || 0) + dt;
+            if (this._stormCoilTimer >= interval) {
+                this._stormCoilTimer = 0;
+                const dmg = Math.floor((atkBase * (0.55 + lvl * 0.14) + 16 * lvl) * mageMult);
+                const jumps = Math.min(7, 2 + Math.floor(lvl / 2));
+                this.triggerStormChain(this.worldX, this.worldY, dmg, jumps, '#38bdf8');
+            }
+        }
+
+        // Shop Chain Conduit attack
+        if (this.chainConduitUnlocked) {
+            this.chainConduitTimer = (this.chainConduitTimer || 0) + dt;
+            if (this.chainConduitTimer >= 2.4) {
+                this.chainConduitTimer = 0;
+                const dmg = Math.floor(110 * (this.chainConduitMult || 1) * (this._itemDmgMult || 1) * mageMult);
+                this.triggerStormChain(this.worldX, this.worldY, dmg, 4, '#7dd3fc');
+            }
+        }
+
+        // Shop Frost Nova attack
+        if (this.frostNovaUnlocked) {
+            this.frostNovaTimer = (this.frostNovaTimer || 0) + dt;
+            if (this.frostNovaTimer >= 4.5) {
+                this.frostNovaTimer = 0;
+                const radius = 210 + (this.frostNovaRank || 1) * 20;
+                const dmg = Math.floor((65 + (this.frostNovaRank || 1) * 35) * (this._itemDmgMult || 1) * mageMult);
+                const near = this.enemyGrid ? this.enemyGrid.getNearby(this.worldX, this.worldY, radius + 30) : this.enemies;
+                for (let i = 0; i < near.length; i++) {
+                    const e = near[i];
+                    if (e.health <= 0) continue;
+                    const dx = e.wx - this.worldX, dy = e.wy - this.worldY;
+                    if (dx * dx + dy * dy <= (radius + e.radius) * (radius + e.radius)) {
+                        const dealt = this.applyArmorPen(dmg, e);
+                        e.health -= dealt;
+                        e.hitFlash = 0.8;
+                        if (!e.isBoss) { e.frozen = true; e.frozenTimer = Math.max(e.frozenTimer || 0, 1.5); }
+                        else { e.slowTimer = Math.max(e.slowTimer || 0, 2.5); e.slowFactor = Math.min(e.slowFactor || 1, 0.55); }
+                    }
+                }
+                if (!this.shockwaveRings) this.shockwaveRings = [];
+                this.shockwaveRings.push({ x: this.player.x, y: this.player.y, radius: 14, maxRadius: radius, lifetime: 0.42, color: '#67e8f9' });
+            }
+        }
+
+        // Overcharged Conduit augment
+        if (this._augOvercharge) {
+            this._augOverchargeTimer = (this._augOverchargeTimer || 0) + dt;
+            if (this._augOverchargeTimer >= 1.2) {
+                this._augOverchargeTimer = 0;
+                const dmg = Math.floor(atkBase * 0.9 * mageMult);
+                this.triggerStormChain(this.worldX, this.worldY, dmg, 4, '#e879f9');
+            }
+        }
+
+        // Bloodthirst Engine decay
+        if (this._augBloodthirst && (this._augBloodthirstStacks || 0) > 0) {
+            this._augBloodthirstTimer -= dt;
+            if (this._augBloodthirstTimer <= 0) {
+                this._augBloodthirstStacks = Math.max(0, this._augBloodthirstStacks - 1);
+                this._augBloodthirstTimer = 0.7;
+            }
+        }
+
+        // Phantom Waltz: fire piercing blade every 380px traveled
+        if (this._augPhantomWaltz) {
+            const dx = this.worldX - (this._augLastWX || this.worldX);
+            const dy = this.worldY - (this._augLastWY || this.worldY);
+            this._augPhantomDist = (this._augPhantomDist || 0) + Math.hypot(dx, dy);
+            if (this._augPhantomDist >= 380) {
+                this._augPhantomDist -= 380;
+                const near = this.enemyGrid ? this.enemyGrid.getNearby(this.worldX, this.worldY, 550) : this.enemies;
+                let nearest = null, nd = Infinity;
+                for (let i = 0; i < near.length; i++) {
+                    const e = near[i];
+                    if (e.health <= 0) continue;
+                    const dSq = (e.wx - this.worldX) ** 2 + (e.wy - this.worldY) ** 2;
+                    if (dSq < nd) { nd = dSq; nearest = e; }
+                }
+                if (nearest) {
+                    const ang = Math.atan2(nearest.wy - this.worldY, nearest.wx - this.worldX);
+                    this.projectiles.push({
+                        x: this.player.x, y: this.player.y,
+                        vx: Math.cos(ang) * 760, vy: Math.sin(ang) * 760,
+                        radius: 9, damage: Math.floor(atkBase * 2.2), pierce: 5,
+                        color: '#cbd5e1', hitEnemies: new Set()
+                    });
+                }
+            }
+        }
+        this._augLastWX = this.worldX;
+        this._augLastWY = this.worldY;
+
+        // Orbital Tempest augment: spinning storm blades
+        if ((this._augOrbitalTempest || 0) > 0) {
+            this._augOrbitalAngle = (this._augOrbitalAngle || 0) + dt * 3.4;
+            const count = this._augOrbitalTempest;
+            const orbitR = 96;
+            const bladeDmg = Math.floor(atkBase * 0.65 * mageMult);
+            const near = this.enemyGrid ? this.enemyGrid.getNearby(this.worldX, this.worldY, orbitR + 65) : this.enemies;
+            for (let b = 0; b < count; b++) {
+                const ang = this._augOrbitalAngle + (b / count) * Math.PI * 2;
+                const bwx = this.worldX + Math.cos(ang) * orbitR;
+                const bwy = this.worldY + Math.sin(ang) * orbitR;
+                for (let ei = 0; ei < near.length; ei++) {
+                    const e = near[ei];
+                    if (e.health <= 0) continue;
+                    const ddx = e.wx - bwx, ddy = e.wy - bwy;
+                    const r = 24 + e.radius;
+                    if (ddx * ddx + ddy * ddy > r * r) continue;
+                    if (this.gameTime - (e._orbBladeHit || -9999) < 450) continue;
+                    e._orbBladeHit = this.gameTime;
+                    const dealt = this.applyArmorPen(bladeDmg, e);
+                    e.health -= dealt;
+                    e.hitFlash = 0.7;
+                    this.runDamageDealt = (this.runDamageDealt || 0) + dealt;
+                }
+            }
+        }
+    }
+
+    drawRunAugments(ctx) {
+        // Draw lightning arcs (Storm Coil / Overcharged Conduit / Stormcaller)
+        if (this._stormArcs && this._stormArcs.length > 0) {
+            ctx.save();
+            ctx.lineCap = 'round';
+            for (let i = 0; i < this._stormArcs.length; i++) {
+                const arc = this._stormArcs[i];
+                const alpha = Math.max(0, arc.timer / arc.maxTimer);
+                const sx1 = this.player.x + (arc.x1 - this.worldX);
+                const sy1 = this.player.y + (arc.y1 - this.worldY);
+                const sx2 = this.player.x + (arc.x2 - this.worldX);
+                const sy2 = this.player.y + (arc.y2 - this.worldY);
+                const mx = (sx1 + sx2) * 0.5 + ((i % 2 ? 1 : -1) * 14);
+                const my = (sy1 + sy2) * 0.5 + ((i % 3 - 1) * 14);
+                ctx.globalAlpha = alpha;
+                ctx.strokeStyle = arc.color || '#38bdf8';
+                ctx.lineWidth = 4;
+                ctx.beginPath();
+                ctx.moveTo(sx1, sy1);
+                ctx.lineTo(mx, my);
+                ctx.lineTo(sx2, sy2);
+                ctx.stroke();
+                ctx.strokeStyle = '#ffffff';
+                ctx.lineWidth = 1.6;
+                ctx.stroke();
+            }
+            ctx.restore();
+        }
+
+        // Draw Orbital Tempest storm blades
+        if ((this._augOrbitalTempest || 0) > 0) {
+            const count = this._augOrbitalTempest;
+            const ang0 = this._augOrbitalAngle || 0;
+            const orbitR = 96;
+            ctx.save();
+            for (let b = 0; b < count; b++) {
+                const ang = ang0 + (b / count) * Math.PI * 2;
+                const bx = this.player.x + Math.cos(ang) * orbitR;
+                const by = this.player.y + Math.sin(ang) * orbitR;
+                ctx.save();
+                ctx.translate(bx, by);
+                ctx.rotate(ang + Math.PI * 0.5);
+                ctx.fillStyle = '#38bdf8';
+                ctx.beginPath();
+                ctx.moveTo(0, -17);
+                ctx.lineTo(6, 0);
+                ctx.lineTo(0, 14);
+                ctx.lineTo(-6, 0);
+                ctx.closePath();
+                ctx.fill();
+                ctx.fillStyle = '#e0f2fe';
+                ctx.fillRect(-1.5, -13, 3, 22);
+                ctx.restore();
+            }
+            ctx.restore();
+        }
+    }
+
+    showAugmentMenu() {
+        try {
+            const existing = document.getElementById('augment-draft-overlay');
+            if (existing) existing.remove();
+            this.playSound('levelup');
+            this.gamePaused = true;
+
+            const owned = new Set(this.runAugments || []);
+            const available = RUN_AUGMENTS.filter(a => !owned.has(a.id));
+            if (available.length === 0) {
+                this.augmentMenuShowing = false;
+                this.pendingAugments = Math.max(0, (this.pendingAugments || 0) - 1);
+                if (this.pendingAugments <= 0 && this.pendingUpgrades <= 0 && (this.pendingEnhancementRunes || 0) <= 0) {
+                    this.gamePaused = false;
+                }
+                return;
+            }
+
+            // Pick up to 3 distinct augments, weighting higher tiers as level grows
+            const pool = available.slice();
+            const picks = [];
+            while (picks.length < 3 && pool.length > 0) {
+                const idx = Math.floor(Math.random() * pool.length);
+                picks.push(pool.splice(idx, 1)[0]);
+            }
+
+            const overlay = document.createElement('div');
+            overlay.id = 'augment-draft-overlay';
+            overlay.style.cssText = 'position:fixed;inset:0;z-index:10050;background:rgba(4,4,12,0.9);backdrop-filter:blur(8px);display:flex;flex-direction:column;align-items:center;justify-content:center;padding:1.5rem;font-family:Inter,Arial,sans-serif;';
+            overlay.innerHTML = `
+                <div style="text-align:center;margin-bottom:1.25rem;">
+                    <div style="font-size:2.1rem;font-weight:900;letter-spacing:3px;color:#e879f9;text-shadow:0 0 24px rgba(232,121,249,0.6);">✦ CHOOSE AN AUGMENT ✦</div>
+                    <div style="color:#cbd5e1;font-size:.95rem;margin-top:.3rem;">Build-defining powers that reshape your run (drafted every 4 levels)</div>
+                </div>
+                <div id="augment-cards" style="display:flex;gap:1.1rem;flex-wrap:wrap;justify-content:center;max-width:960px;"></div>
+            `;
+            const grid = overlay.querySelector('#augment-cards');
+            for (const aug of picks) {
+                const tInfo = RUN_AUGMENT_TIERS[aug.tier] || RUN_AUGMENT_TIERS.gold;
+                const card = document.createElement('div');
+                card.style.cssText = `width:265px;min-height:260px;padding:1.25rem;border:3px solid ${tInfo.color};border-radius:14px;background:linear-gradient(180deg,rgba(24,18,36,0.96),rgba(10,8,18,0.96));box-shadow:0 0 28px ${tInfo.glow};cursor:pointer;display:flex;flex-direction:column;align-items:center;justify-content:space-between;text-align:center;transition:transform .16s,box-shadow .16s;`;
+                card.innerHTML = `
+                    <div style="padding:.22rem .75rem;border-radius:999px;background:${tInfo.color};color:#09090b;font-weight:900;font-size:.7rem;letter-spacing:1.6px;">${tInfo.label}</div>
+                    <div style="font-size:3rem;line-height:1;margin:.6rem 0 .25rem;filter:drop-shadow(0 0 12px ${tInfo.glow});">${aug.icon}</div>
+                    <div style="color:#fff;font-weight:800;font-size:1.15rem;margin-bottom:.35rem;">${aug.name}</div>
+                    <div style="color:#d4d4d8;font-size:.86rem;line-height:1.45;">${aug.desc}</div>
+                    <div style="margin-top:.85rem;color:${tInfo.color};font-size:.78rem;font-weight:800;letter-spacing:1.5px;">SELECT AUGMENT →</div>
+                `;
+                card.onmouseenter = () => { card.style.transform = 'translateY(-5px) scale(1.02)'; };
+                card.onmouseleave = () => { card.style.transform = 'none'; };
+                card.onclick = () => {
+                    try { aug.apply(this); } catch (e) { console.error('[GAME] Augment apply error:', e); }
+                    if (!this.runAugments) this.runAugments = [];
+                    this.runAugments.push(aug.id);
+                    this.applyItemEffects();
+                    overlay.remove();
+                    this.augmentMenuShowing = false;
+                    this.pendingAugments = Math.max(0, (this.pendingAugments || 0) - 1);
+                    if (this.pendingAugments <= 0 && this.pendingUpgrades <= 0 && (this.pendingEnhancementRunes || 0) <= 0) {
+                        this.gamePaused = false;
+                    }
+                    this.triggerScreenShake(6, 0.2);
+                    this.spawnParticles(this.player.x, this.player.y, tInfo.color, 18);
+                    this.damageNumbers.push({
+                        x: this.canvas.width / 2, y: this.canvas.height / 2 - 70,
+                        value: `${aug.icon} ${aug.name}!`, lifetime: 2.2, color: tInfo.color, scale: 1.45
+                    });
+                    this.updateHUD(true);
+                };
+                grid.appendChild(card);
+            }
+            document.body.appendChild(overlay);
+        } catch (err) {
+            console.error('[GAME] Augment menu error:', err);
+            this.augmentMenuShowing = false;
+            this.pendingAugments = Math.max(0, (this.pendingAugments || 0) - 1);
+            if (this.pendingAugments <= 0 && this.pendingUpgrades <= 0 && (this.pendingEnhancementRunes || 0) <= 0) {
+                this.gamePaused = false;
+            }
+        }
+    }
+
     showLevelUpMenu() {
         try {
         this.playSound('levelup');
@@ -17831,7 +19293,7 @@ class DotsSurvivor {
                 // Decrement pending — without this the update loop sees
                 // pendingUpgrades > 0 next frame and re-opens the menu forever.
                 if (this.pendingUpgrades > 0) this.pendingUpgrades--;
-                if (this.pendingUpgrades <= 0 && (this.pendingEnhancementRunes || 0) <= 0) {
+                if (this.pendingUpgrades <= 0 && (this.pendingEnhancementRunes || 0) <= 0 && (this.pendingAugments || 0) <= 0) {
                     this.gamePaused = false;
                 }
                 this.damageNumbers.push({
@@ -18447,6 +19909,24 @@ class DotsSurvivor {
     // Returns the actual damage to subtract from health.
     _applyPlayerDamage(amount, opts = {}) {
         if (!Number.isFinite(amount) || amount <= 0) return amount;
+        // Thorns Carapace: emit retaliatory AoE pulse when taking damage
+        if ((this._itemThornsLevel || 0) > 0 && (this._thornsCooldown || 0) <= 0 && this.enemyGrid) {
+            this._thornsCooldown = 0.55;
+            const thornsDmg = Math.floor((35 + 25 * this._itemThornsLevel) * (this.damageMultiplier || 1));
+            const near = this.enemyGrid.getNearby(this.worldX, this.worldY, 130);
+            for (let ti = 0; ti < near.length; ti++) {
+                const en = near[ti];
+                if (en.health <= 0) continue;
+                const tdx = en.wx - this.worldX, tdy = en.wy - this.worldY;
+                if (tdx * tdx + tdy * tdy <= (115 + en.radius) * (115 + en.radius)) {
+                    const dealt = this.applyArmorPen(thornsDmg, en);
+                    en.health -= dealt;
+                    en.hitFlash = 0.8;
+                }
+            }
+            if (!this.shockwaveRings) this.shockwaveRings = [];
+            this.shockwaveRings.push({ x: this.player.x, y: this.player.y, radius: 14, maxRadius: 115, lifetime: 0.28, color: '#a3e635' });
+        }
         if (opts.ignoresDR) return amount;
         // Stack item DR (already diminishing-returns) and sigil DR additively
         // then cap at 0.85 so even a stacked legendary build isn't immortal.
@@ -18498,148 +19978,190 @@ class DotsSurvivor {
         return Math.floor(8 + (this.wave || 1) * 4);
     }
 
-    updateHUD() {
+    _setHudText(el, key, val) {
+        if (!el) return;
+        if (this._hudCache[key] !== val) {
+            this._hudCache[key] = val;
+            el.textContent = val;
+        }
+    }
+
+    updateHUD(force = false) {
+        // Throttle DOM mutations to ~15Hz unless forced — cuts 60fps layout/reflow churn
+        if (!force && this._frameCount && (this._frameCount & 3) !== 0) return;
+        if (!this._hudCache) this._hudCache = {};
+        if (!this._hudEls) {
+            this._hudEls = {
+                timer: document.getElementById('timer'),
+                waveNum: document.getElementById('wave-num'),
+                xpBar: document.getElementById('xp-bar'),
+                levelDisplay: document.getElementById('level-display'),
+                killCount: document.getElementById('kill-count'),
+                dmgTotal: document.getElementById('dmg-total'),
+                soulCount: document.getElementById('soul-count'),
+                difficultyTier: document.getElementById('difficulty-tier'),
+                classDisplay: document.getElementById('class-display'),
+                statDamage: document.getElementById('stat-damage'),
+                statAtkSpd: document.getElementById('stat-atkspd'),
+                statSpeed: document.getElementById('stat-speed'),
+                statCrit: document.getElementById('stat-crit'),
+                statHp: document.getElementById('stat-hp'),
+                statRegen: document.getElementById('stat-regen'),
+                statMage: document.getElementById('stat-mage'),
+                statFortune: document.getElementById('stat-fortune'),
+                statArmorPen: document.getElementById('stat-armor-pen'),
+                statSlashes: document.getElementById('stat-slashes'),
+                statCCReduction: document.getElementById('stat-ccreduction'),
+                statLuck: document.getElementById('stat-luck'),
+                runeDisplay: document.getElementById('rune-levels-display'),
+                gameHud: document.getElementById('game-hud')
+            };
+        }
+        const els = this._hudEls;
+
         const m = Math.floor(this.gameTime / 60000), s = Math.floor((this.gameTime % 60000) / 1000);
-        document.getElementById('timer').textContent = `${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`;
-        document.getElementById('wave-num').textContent = this.wave;
-        document.getElementById('xp-bar').style.width = `${(this.player.xp / this.player.xpToLevel) * 100}%`;
-        document.getElementById('level-display').textContent = `Lv. ${this.player.level}`;
-        document.getElementById('kill-count').textContent = `💀 ${this.player.kills}`;
+        this._setHudText(els.timer, 'timer', `${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`);
+        this._setHudText(els.waveNum, 'wave', String(this.wave));
+        if (els.xpBar) {
+            const xpPct = `${Math.min(100, (this.player.xp / this.player.xpToLevel) * 100).toFixed(1)}%`;
+            if (this._hudCache.xpPct !== xpPct) {
+                this._hudCache.xpPct = xpPct;
+                els.xpBar.style.width = xpPct;
+            }
+        }
+        this._setHudText(els.levelDisplay, 'level', `Lv. ${this.player.level}`);
+        this._setHudText(els.killCount, 'kills', `💀 ${this.player.kills}`);
 
         // Total damage dealt this run (replaces floating damage numbers)
-        const dmgEl = document.getElementById('dmg-total');
-        if (dmgEl && this.runStats) {
-            dmgEl.textContent = `⚔ ${this.formatCombatNumber(Math.floor(this.runStats.damageDealt))}`;
+        if (els.dmgTotal && this.runStats) {
+            this._setHudText(els.dmgTotal, 'dmg', `⚔ ${this.formatCombatNumber(Math.floor(this.runStats.damageDealt))}`);
         }
 
         // Soul count
-        const soulEl = document.getElementById('soul-count');
-        if (soulEl) soulEl.textContent = `👻 ${this.souls}`;
+        this._setHudText(els.soulCount, 'souls', `👻 ${this.souls}`);
 
         // Update difficulty tier display
         const difficultyTier = getDifficultyTier(this.wave);
-        const difficultyEl = document.getElementById('difficulty-tier');
-        if (difficultyEl) {
-            difficultyEl.textContent = `${difficultyTier.icon} ${difficultyTier.name}`;
-            difficultyEl.style.color = difficultyTier.color;
+        if (els.difficultyTier) {
+            const diffText = `${difficultyTier.icon} ${difficultyTier.name}`;
+            if (this._hudCache.diffText !== diffText) {
+                this._hudCache.diffText = diffText;
+                els.difficultyTier.textContent = diffText;
+                els.difficultyTier.style.color = difficultyTier.color;
+            }
         }
 
         // Update character class display
-        const classEl = document.getElementById('class-display');
-        if (classEl && this.selectedClass) {
-            classEl.textContent = `${this.selectedClass.icon} ${this.selectedClass.name}`;
-            classEl.style.color = this.selectedClass.color;
+        if (els.classDisplay && this.selectedClass) {
+            const clsText = `${this.selectedClass.icon} ${this.selectedClass.name}`;
+            if (this._hudCache.clsText !== clsText) {
+                this._hudCache.clsText = clsText;
+                els.classDisplay.textContent = clsText;
+                els.classDisplay.style.color = this.selectedClass.color;
+            }
         }
 
-        // Update stats panel
-        const statDamage = document.getElementById('stat-damage');
-        const statAtkSpd = document.getElementById('stat-atkspd');
-        const statSpeed = document.getElementById('stat-speed');
-        const statCrit = document.getElementById('stat-crit');
-        const statHp = document.getElementById('stat-hp');
-        const statRegen = document.getElementById('stat-regen');
-
-        // Slash damage: base + flat dmg × global × item dmgMult.
-        // Mage power no longer affects slash — it's burn-only now.
-        if (statDamage && this.weapons?.bullet) {
+        if (els.statDamage && this.weapons?.bullet) {
             const eff = (this.weapons.bullet.damage + (this._itemDmgFlat || 0))
                 * (this.damageMultiplier || 1)
                 * (this._itemDmgMult || 1);
-            statDamage.textContent = Math.floor(eff);
+            this._setHudText(els.statDamage, 'statDamage', String(Math.floor(eff)));
         }
-        if (statAtkSpd && this.weapons?.bullet) {
-            // fireRate is in MS between shots → attacks-per-second = 1000 / fireRate
+        if (els.statAtkSpd && this.weapons?.bullet) {
             const atkPerSec = (1000 / this.weapons.bullet.fireRate).toFixed(2);
-            statAtkSpd.textContent = atkPerSec;
+            this._setHudText(els.statAtkSpd, 'statAtkSpd', atkPerSec);
         }
-        if (statSpeed && this.player) {
-            statSpeed.textContent = Math.floor(this.player.speed);
+        if (els.statSpeed && this.player) {
+            this._setHudText(els.statSpeed, 'statSpeed', String(Math.floor(this.player.speed)));
         }
-        if (statCrit) {
+        if (els.statCrit) {
             const critPct = Math.round(((this.critChanceBonus || 0) + (this._itemCritFlat || 0)) * 100 + 5);
-            statCrit.textContent = `${critPct}%`;
+            this._setHudText(els.statCrit, 'statCrit', `${critPct}%`);
         }
-        if (statHp && this.player) {
-            statHp.textContent = `${Math.floor(this.player.health)}/${Math.floor(this.player.maxHealth)}`;
+        if (els.statHp && this.player) {
+            this._setHudText(els.statHp, 'statHp', `${Math.floor(this.player.health)}/${Math.floor(this.player.maxHealth)}`);
         }
-        if (statRegen && this.player) {
-            statRegen.textContent = Math.floor(this.player.hpRegen || 0);
+        if (els.statRegen && this.player) {
+            this._setHudText(els.statRegen, 'statRegen', String(Math.floor(this.player.hpRegen || 0)));
         }
 
         // New item-derived stats
-        const statMage = document.getElementById('stat-mage');
-        if (statMage) {
+        if (els.statMage) {
             const tomeLevel = this.inventory?.find(i => i.id === 'smudged_tome')?.level || 0;
-            statMage.textContent = `Lv ${tomeLevel}`;
+            this._setHudText(els.statMage, 'statMage', `Lv ${tomeLevel}`);
         }
-        const statFortune = document.getElementById('stat-fortune');
-        if (statFortune) {
+        if (els.statFortune) {
             const fortunePct = Math.round(((this._itemFortuneMult || 1) - 1) * 100);
-            statFortune.textContent = `+${fortunePct}%`;
+            this._setHudText(els.statFortune, 'statFortune', `+${fortunePct}%`);
         }
-        const statArmorPen = document.getElementById('stat-armor-pen');
-        if (statArmorPen) {
-            statArmorPen.textContent = String(Math.floor(this.armorPen || 0));
+        if (els.statArmorPen) {
+            this._setHudText(els.statArmorPen, 'statArmorPen', String(Math.floor(this.armorPen || 0)));
         }
-        const statSlashes = document.getElementById('stat-slashes');
-        if (statSlashes) {
-            statSlashes.textContent = String(1 + (this._itemSlashMultiplier || 0));
+        if (els.statSlashes) {
+            this._setHudText(els.statSlashes, 'statSlashes', String(1 + (this._itemSlashMultiplier || 0)));
         }
         // Passive stack display — rebuilt structurally on class change, then
-        // a `#stat-passive-stacks` span is updated each frame with the live
-        // stack count (Pyre Fuel kills, Cosmic Stardust accumulators, etc.).
+        // a `#stat-passive-stacks` span is updated with the live stack count.
         const passive = this.selectedClass?.passive;
         if (passive) {
-            let row = document.getElementById('stat-passive-row');
+            let row = this._hudEls.passiveRow || document.getElementById('stat-passive-row');
             const panel = document.querySelector('#stats-panel > div:last-child');
             if (!row && panel) {
                 row = document.createElement('div');
                 row.id = 'stat-passive-row';
                 panel.appendChild(row);
             }
-            if (row && row.dataset.passive !== this.selectedClass.id) {
-                row.dataset.passive = this.selectedClass.id;
-                row.innerHTML = `
-                    <span style="color:${this.selectedClass.color};display:inline-flex;align-items:center;gap:4px;">
-                        ${passive.icon || this.selectedClass.icon}
-                        ${passive.name.toUpperCase()}
-                        <span id="stat-passive-stacks" style="margin-left:6px;color:#fbbf24;font-weight:900;">x0</span>
-                    </span>`;
-            }
-            const stackEl = document.getElementById('stat-passive-stacks');
-            if (stackEl) {
-                stackEl.textContent = `x${Math.floor(this.passiveStacks || 0)}`;
+            if (row) {
+                this._hudEls.passiveRow = row;
+                if (row.dataset.passive !== this.selectedClass.id) {
+                    row.dataset.passive = this.selectedClass.id;
+                    row.innerHTML = `
+                        <span style="color:${this.selectedClass.color};display:inline-flex;align-items:center;gap:4px;">
+                            ${passive.icon || this.selectedClass.icon}
+                            ${passive.name.toUpperCase()}
+                            <span id="stat-passive-stacks" style="margin-left:6px;color:#fbbf24;font-weight:900;">x0</span>
+                        </span>`;
+                    this._hudEls.passiveStackEl = document.getElementById('stat-passive-stacks');
+                }
+                const stackEl = this._hudEls.passiveStackEl || document.getElementById('stat-passive-stacks');
+                if (stackEl) {
+                    this._hudEls.passiveStackEl = stackEl;
+                    this._setHudText(stackEl, 'passiveStacks', `x${Math.floor(this.passiveStacks || 0)}`);
+                }
             }
         }
 
         // Update CC Reduction stat
-        const statCCReduction = document.getElementById('stat-ccreduction');
-        if (statCCReduction) {
+        if (els.statCCReduction) {
             const ccReductionPct = Math.round((this.ccReduction || 0) * 100);
-            statCCReduction.textContent = `${ccReductionPct}%`;
+            this._setHudText(els.statCCReduction, 'statCCR', `${ccReductionPct}%`);
         }
 
         // Update Luck stat
-        const statLuck = document.getElementById('stat-luck');
-        if (statLuck) {
+        if (els.statLuck) {
             const luckPct = Math.round((this.luck || 0) * 100);
-            statLuck.textContent = `${luckPct}%`;
+            this._setHudText(els.statLuck, 'statLuck', `${luckPct}%`);
         }
 
-        // Enhancement Rune levels
-        const runeDisplay = document.getElementById('rune-levels-display');
-        if (runeDisplay && this.enhancementRuneLevels) {
+        // Enhancement Rune levels + active augments count
+        if (els.runeDisplay && this.enhancementRuneLevels) {
             const qLv = this.enhancementRuneLevels.q || 0;
             const eLv = this.enhancementRuneLevels.e || 0;
             const pLv = this.enhancementRuneLevels.passive || 0;
             const classRunes = ENHANCEMENT_RUNES[this.selectedClass?.id];
             const hasPassive = classRunes && classRunes.passive;
-            runeDisplay.textContent = hasPassive ? `Q ${qLv}/5  E ${eLv}/5  P ${pLv}/5` : `Q ${qLv}/5  E ${eLv}/5`;
+            const augCount = this.runAugments ? this.runAugments.length : 0;
+            const augSuffix = augCount > 0 ? `  ✦ ${augCount}` : '';
+            const txt = (hasPassive ? `Q ${qLv}/5  E ${eLv}/5  P ${pLv}/5` : `Q ${qLv}/5  E ${eLv}/5`) + augSuffix;
+            this._setHudText(els.runeDisplay, 'runes', txt);
         }
 
-        const hud = document.getElementById('game-hud');
-        if (hud && this.player) {
-            hud.classList.toggle('low-health', this.player.health / this.player.maxHealth < 0.3);
+        if (els.gameHud && this.player) {
+            const isLow = this.player.health / this.player.maxHealth < 0.3;
+            if (this._hudCache.lowHealth !== isLow) {
+                this._hudCache.lowHealth = isLow;
+                els.gameHud.classList.toggle('low-health', isLow);
+            }
         }
     }
 
@@ -19100,20 +20622,21 @@ class DotsSurvivor {
         // Draw events
         this.drawEvents(ctx);
 
-        // Draw ice zones (visual effect for ice mob death)
+        const viewW = this.canvas.width, viewH = this.canvas.height;
+        // Draw ice zones (visual effect for ice mob death — culled to viewport)
         if (this.iceZones && this.iceZones.length > 0) {
-            this.iceZones.forEach(zone => {
+            for (let zi = 0; zi < this.iceZones.length; zi++) {
+                const zone = this.iceZones[zi];
                 const sx = this.player.x + (zone.wx - this.worldX);
                 const sy = this.player.y + (zone.wy - this.worldY);
+                if (sx < -zone.radius - 40 || sx > viewW + zone.radius + 40 || sy < -zone.radius - 40 || sy > viewH + zone.radius + 40) continue;
 
                 ctx.save();
-                // Outer glow
                 ctx.beginPath();
                 ctx.arc(sx, sy, zone.radius, 0, Math.PI * 2);
                 ctx.fillStyle = `rgba(0, 200, 255, ${0.15 + Math.sin(this.gameTime / 200) * 0.05})`;
                 ctx.fill();
 
-                // Ice pattern ring
                 ctx.beginPath();
                 ctx.arc(sx, sy, zone.radius, 0, Math.PI * 2);
                 ctx.strokeStyle = `rgba(100, 220, 255, ${0.6 + Math.sin(this.gameTime / 100) * 0.2})`;
@@ -19121,13 +20644,11 @@ class DotsSurvivor {
                 ctx.setLineDash([8, 4]);
                 ctx.stroke();
 
-                // Inner frost effect
                 ctx.beginPath();
                 ctx.arc(sx, sy, zone.radius * 0.6, 0, Math.PI * 2);
                 ctx.fillStyle = `rgba(200, 240, 255, ${0.1})`;
                 ctx.fill();
 
-                // Snowflake icon at center
                 ctx.font = `${Math.floor(zone.radius * 0.4)}px Inter`;
                 ctx.textAlign = 'center';
                 ctx.textBaseline = 'middle';
@@ -19135,88 +20656,121 @@ class DotsSurvivor {
                 ctx.fillText('❄️', sx, sy);
 
                 ctx.restore();
-            });
+            }
         }
 
-        // Draw fire zones (Cinder Wretch death effect - damages player)
+        // Draw fire zones (Cinder Wretch / Wyvern / Plague Spitter Acid — culled to viewport)
         if (this.fireZones && this.fireZones.length > 0) {
-            this.fireZones.forEach(zone => {
+            for (let zi = 0; zi < this.fireZones.length; zi++) {
+                const zone = this.fireZones[zi];
                 const sx = this.player.x + (zone.wx - this.worldX);
                 const sy = this.player.y + (zone.wy - this.worldY);
+                if (sx < -zone.radius - 40 || sx > viewW + zone.radius + 40 || sy < -zone.radius - 40 || sy > viewH + zone.radius + 40) continue;
 
-                // Calculate fade-out alpha based on remaining duration
-                const fadeAlpha = Math.min(1, zone.timer / 0.5); // Fade out in last 0.5 seconds
+                const fadeAlpha = Math.min(1, zone.timer / 0.5);
                 const pulseAlpha = 0.15 + Math.sin(this.gameTime / 100) * 0.05;
+                const isAcid = zone.kind === 'acid';
 
                 ctx.save();
-
-                // Outer fire glow (pulsing orange/red)
                 ctx.beginPath();
                 ctx.arc(sx, sy, zone.radius, 0, Math.PI * 2);
                 const gradient = ctx.createRadialGradient(sx, sy, 0, sx, sy, zone.radius);
-                gradient.addColorStop(0, `rgba(255, 100, 0, ${0.3 * fadeAlpha})`);
-                gradient.addColorStop(0.5, `rgba(255, 68, 0, ${0.2 * fadeAlpha})`);
-                gradient.addColorStop(1, `rgba(255, 34, 0, ${0.05 * fadeAlpha})`);
+                if (isAcid) {
+                    gradient.addColorStop(0, `rgba(132, 204, 22, ${0.34 * fadeAlpha})`);
+                    gradient.addColorStop(0.55, `rgba(77, 160, 20, ${0.22 * fadeAlpha})`);
+                    gradient.addColorStop(1, `rgba(40, 100, 10, ${0.05 * fadeAlpha})`);
+                } else {
+                    gradient.addColorStop(0, `rgba(255, 100, 0, ${0.3 * fadeAlpha})`);
+                    gradient.addColorStop(0.5, `rgba(255, 68, 0, ${0.2 * fadeAlpha})`);
+                    gradient.addColorStop(1, `rgba(255, 34, 0, ${0.05 * fadeAlpha})`);
+                }
                 ctx.fillStyle = gradient;
                 ctx.fill();
 
-                // Fire ring border (animated)
                 ctx.beginPath();
                 ctx.arc(sx, sy, zone.radius, 0, Math.PI * 2);
-                ctx.strokeStyle = `rgba(255, 68, 0, ${(0.7 + Math.sin(this.gameTime / 80) * 0.3) * fadeAlpha})`;
+                ctx.strokeStyle = isAcid
+                    ? `rgba(163, 230, 53, ${(0.72 + Math.sin(this.gameTime / 80) * 0.25) * fadeAlpha})`
+                    : `rgba(255, 68, 0, ${(0.7 + Math.sin(this.gameTime / 80) * 0.3) * fadeAlpha})`;
                 ctx.lineWidth = 4;
                 ctx.setLineDash([12, 6]);
-                ctx.lineDashOffset = -this.gameTime / 50; // Animate the dash
+                ctx.lineDashOffset = -this.gameTime / 50;
                 ctx.stroke();
 
-                // Inner hot zone
                 ctx.beginPath();
                 ctx.arc(sx, sy, zone.radius * 0.5, 0, Math.PI * 2);
-                ctx.fillStyle = `rgba(255, 150, 50, ${(pulseAlpha + 0.1) * fadeAlpha})`;
+                ctx.fillStyle = isAcid
+                    ? `rgba(190, 242, 100, ${(pulseAlpha + 0.1) * fadeAlpha})`
+                    : `rgba(255, 150, 50, ${(pulseAlpha + 0.1) * fadeAlpha})`;
                 ctx.fill();
 
-                // Fire emoji at center
                 ctx.setLineDash([]);
                 ctx.font = `${Math.floor(zone.radius * 0.35)}px Inter`;
                 ctx.textAlign = 'center';
                 ctx.textBaseline = 'middle';
                 ctx.fillStyle = `rgba(255, 255, 255, ${(0.8 + Math.sin(this.gameTime / 120) * 0.2) * fadeAlpha})`;
-                ctx.fillText('🔥', sx, sy);
+                ctx.fillText(isAcid ? '☣️' : '🔥', sx, sy);
 
                 ctx.restore();
-            });
+            }
         }
 
         if (this.enemyFireballs && this.enemyFireballs.length > 0) {
-            this.enemyFireballs.forEach(fireball => {
+            for (let fi = 0; fi < this.enemyFireballs.length; fi++) {
+                const fireball = this.enemyFireballs[fi];
                 const sx = this.player.x + (fireball.wx - this.worldX);
                 const sy = this.player.y + (fireball.wy - this.worldY);
+                if (sx < -60 || sx > viewW + 60 || sy < -60 || sy > viewH + 60) continue;
                 const angle = Math.atan2(fireball.vy, fireball.vx);
                 ctx.save();
                 ctx.translate(sx, sy);
                 ctx.rotate(angle);
-                const glow = ctx.createRadialGradient(0, 0, 0, 0, 0, fireball.radius * 2.6);
-                glow.addColorStop(0, 'rgba(255, 235, 92, 0.95)');
-                glow.addColorStop(0.35, 'rgba(255, 110, 20, 0.72)');
-                glow.addColorStop(1, 'rgba(255, 40, 0, 0)');
-                ctx.fillStyle = glow;
-                ctx.beginPath();
-                ctx.arc(0, 0, fireball.radius * 2.6, 0, Math.PI * 2);
-                ctx.fill();
-                ctx.fillStyle = '#ffed66';
-                ctx.beginPath();
-                ctx.ellipse(3, 0, fireball.radius * 1.4, fireball.radius * 0.8, 0, 0, Math.PI * 2);
-                ctx.fill();
-                ctx.fillStyle = 'rgba(255, 70, 12, 0.88)';
-                ctx.beginPath();
-                ctx.moveTo(-fireball.radius * 1.8, 0);
-                ctx.lineTo(-fireball.radius * 4, -fireball.radius * 0.75);
-                ctx.lineTo(-fireball.radius * 3, 0);
-                ctx.lineTo(-fireball.radius * 4, fireball.radius * 0.75);
-                ctx.closePath();
-                ctx.fill();
+                if (fireball.kind === 'frost') {
+                    ctx.fillStyle = 'rgba(103, 232, 249, 0.35)';
+                    ctx.beginPath();
+                    ctx.arc(0, 0, fireball.radius * 2.1, 0, Math.PI * 2);
+                    ctx.fill();
+                    ctx.fillStyle = '#e0f2fe';
+                    ctx.beginPath();
+                    ctx.moveTo(fireball.radius * 2.0, 0);
+                    ctx.lineTo(-fireball.radius * 0.6, -fireball.radius * 0.85);
+                    ctx.lineTo(-fireball.radius * 1.8, 0);
+                    ctx.lineTo(-fireball.radius * 0.6, fireball.radius * 0.85);
+                    ctx.closePath();
+                    ctx.fill();
+                } else if (fireball.kind === 'acid') {
+                    ctx.fillStyle = 'rgba(132, 204, 22, 0.32)';
+                    ctx.beginPath();
+                    ctx.arc(0, 0, fireball.radius * 2.2, 0, Math.PI * 2);
+                    ctx.fill();
+                    ctx.fillStyle = '#bef264';
+                    ctx.beginPath();
+                    ctx.ellipse(2, 0, fireball.radius * 1.25, fireball.radius * 0.95, 0, 0, Math.PI * 2);
+                    ctx.fill();
+                } else {
+                    const glow = ctx.createRadialGradient(0, 0, 0, 0, 0, fireball.radius * 2.6);
+                    glow.addColorStop(0, 'rgba(255, 235, 92, 0.95)');
+                    glow.addColorStop(0.35, 'rgba(255, 110, 20, 0.72)');
+                    glow.addColorStop(1, 'rgba(255, 40, 0, 0)');
+                    ctx.fillStyle = glow;
+                    ctx.beginPath();
+                    ctx.arc(0, 0, fireball.radius * 2.6, 0, Math.PI * 2);
+                    ctx.fill();
+                    ctx.fillStyle = '#ffed66';
+                    ctx.beginPath();
+                    ctx.ellipse(3, 0, fireball.radius * 1.4, fireball.radius * 0.8, 0, 0, Math.PI * 2);
+                    ctx.fill();
+                    ctx.fillStyle = 'rgba(255, 70, 12, 0.88)';
+                    ctx.beginPath();
+                    ctx.moveTo(-fireball.radius * 1.8, 0);
+                    ctx.lineTo(-fireball.radius * 4, -fireball.radius * 0.75);
+                    ctx.lineTo(-fireball.radius * 3, 0);
+                    ctx.lineTo(-fireball.radius * 4, fireball.radius * 0.75);
+                    ctx.closePath();
+                    ctx.fill();
+                }
                 ctx.restore();
-            });
+            }
         }
 
         // Draw sticky effect indicator on player
@@ -19234,21 +20788,22 @@ class DotsSurvivor {
         // Chests (render before pickups so they appear behind items)
         this.renderChests();
 
-        // Pickups
-        this.pickups.forEach(pk => {
+        // Pickups (viewport-culled for late-game XP orb density)
+        for (let pi = 0; pi < this.pickups.length; pi++) {
+            const pk = this.pickups[pi];
             const sx = this.player.x + (pk.wx - this.worldX);
             const sy = this.player.y + (pk.wy - this.worldY);
+            if (sx < -40 || sx > viewW + 40 || sy < -40 || sy > viewH + 40) continue;
             ctx.beginPath(); ctx.arc(sx, sy, pk.radius, 0, Math.PI * 2);
             ctx.fillStyle = pk.color; ctx.fill();
             if (pk.isItem && STACKING_ITEMS[pk.itemKey]) { ctx.font = '14px Inter'; ctx.fillStyle = '#fff'; ctx.textAlign = 'center'; ctx.fillText(STACKING_ITEMS[pk.itemKey].icon, sx, sy + 5); }
-            // Health pack cross design
             if (pk.isHealth) {
                 ctx.fillStyle = '#ffffff';
                 const crossW = pk.radius * 0.4, crossH = pk.radius * 1.2;
-                ctx.fillRect(sx - crossW/2, sy - crossH/2, crossW, crossH); // Vertical bar
-                ctx.fillRect(sx - crossH/2, sy - crossW/2, crossH, crossW); // Horizontal bar
+                ctx.fillRect(sx - crossW/2, sy - crossH/2, crossW, crossH);
+                ctx.fillRect(sx - crossH/2, sy - crossW/2, crossH, crossW);
             }
-        });
+        }
         // Power-up drops in world
         if (this.powerUps) {
             for (const pu of this.powerUps) {
@@ -22230,20 +23785,106 @@ class DotsSurvivor {
             }
         }
 
-        // Particles
-        this.particles.forEach(p => { ctx.beginPath(); ctx.arc(p.x, p.y, p.radius * (p.lifetime * 2), 0, Math.PI * 2); ctx.globalAlpha = p.lifetime * 2; ctx.fillStyle = p.color; ctx.fill(); ctx.globalAlpha = 1; });
-        
-        // Death pop effects (GAME JUICE)
-        if (this.deathPops) {
-            this.deathPops = this.deathPops.filter(pop => {
-                pop.timer -= 0.016;
-                if (pop.timer <= 0) return false;
+        // Stormcaller visuals: Storm Rifts, Maelstrom Eye, Sky Strikes
+        if (this.selectedClass?.id === 'stormcaller') {
+            if (this.stormRifts && this.stormRifts.length > 0) {
+                ctx.save();
+                ctx.lineCap = 'round';
+                for (let i = 0; i < this.stormRifts.length; i++) {
+                    const r = this.stormRifts[i];
+                    const a = Math.max(0, r.timer / r.maxTimer);
+                    const x1 = this.player.x + (r.x1 - this.worldX);
+                    const y1 = this.player.y + (r.y1 - this.worldY);
+                    const x2 = this.player.x + (r.x2 - this.worldX);
+                    const y2 = this.player.y + (r.y2 - this.worldY);
+                    ctx.globalAlpha = a * 0.75;
+                    ctx.strokeStyle = '#38bdf8';
+                    ctx.lineWidth = 14 * a + 4;
+                    ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
+                    ctx.strokeStyle = '#e0f2fe';
+                    ctx.lineWidth = 3;
+                    ctx.stroke();
+                }
+                ctx.restore();
+            }
+            if ((this.maelstromTimer || 0) > 0) {
+                const rad = this.maelstromRadius || 230;
+                const t = (this.gameTime || 0) * 0.004;
+                ctx.save();
+                ctx.beginPath();
+                ctx.arc(this.player.x, this.player.y, rad, 0, Math.PI * 2);
+                ctx.fillStyle = 'rgba(56, 189, 248, 0.10)';
+                ctx.fill();
+                ctx.strokeStyle = 'rgba(125, 211, 252, 0.65)';
+                ctx.lineWidth = 3;
+                ctx.setLineDash([18, 12]);
+                ctx.lineDashOffset = -t * 36;
+                ctx.stroke();
+                ctx.setLineDash([]);
+                for (let k = 0; k < 4; k++) {
+                    const ang = t * 1.4 + (k * Math.PI) / 2;
+                    const bx = this.player.x + Math.cos(ang) * rad * 0.72;
+                    const by = this.player.y + Math.sin(ang) * rad * 0.72;
+                    ctx.beginPath();
+                    ctx.arc(bx, by, 5, 0, Math.PI * 2);
+                    ctx.fillStyle = '#e0f2fe';
+                    ctx.fill();
+                }
+                ctx.restore();
+            }
+            if (this.skyStrikes && this.skyStrikes.length > 0) {
+                ctx.save();
+                for (let i = 0; i < this.skyStrikes.length; i++) {
+                    const st = this.skyStrikes[i];
+                    const a = Math.max(0, st.timer / st.maxTimer);
+                    const sx = this.player.x + (st.wx - this.worldX);
+                    const sy = this.player.y + (st.wy - this.worldY);
+                    ctx.globalAlpha = a;
+                    ctx.strokeStyle = '#38bdf8';
+                    ctx.lineWidth = 8 * a + 2;
+                    ctx.beginPath();
+                    ctx.moveTo(sx + 18, sy - 340);
+                    ctx.lineTo(sx - 12, sy - 180);
+                    ctx.lineTo(sx + 10, sy - 75);
+                    ctx.lineTo(sx, sy);
+                    ctx.stroke();
+                    ctx.strokeStyle = '#ffffff';
+                    ctx.lineWidth = 3 * a + 1;
+                    ctx.stroke();
+                    ctx.beginPath();
+                    ctx.arc(sx, sy, st.radius * (1.1 - a * 0.5), 0, Math.PI * 2);
+                    ctx.strokeStyle = `rgba(165, 243, 252, ${a * 0.85})`;
+                    ctx.lineWidth = 3;
+                    ctx.stroke();
+                }
+                ctx.restore();
+            }
+        }
 
+        // Particles (zero-closure loop)
+        for (let pi = 0; pi < this.particles.length; pi++) {
+            const p = this.particles[pi];
+            ctx.beginPath();
+            ctx.arc(p.x, p.y, p.radius * (p.lifetime * 2), 0, Math.PI * 2);
+            ctx.globalAlpha = Math.min(1, Math.max(0, p.lifetime * 2));
+            ctx.fillStyle = p.color;
+            ctx.fill();
+        }
+        ctx.globalAlpha = 1;
+        
+        // Death pop effects (in-place swap-and-pop, zero array allocation)
+        if (this.deathPops && this.deathPops.length > 0) {
+            for (let di = this.deathPops.length - 1; di >= 0; di--) {
+                const pop = this.deathPops[di];
+                pop.timer -= 0.016;
+                if (pop.timer <= 0) {
+                    this.deathPops[di] = this.deathPops[this.deathPops.length - 1];
+                    this.deathPops.pop();
+                    continue;
+                }
                 const progress = 1 - (pop.timer / 0.15);
                 const currentRadius = Math.max(1, pop.radius + (pop.maxRadius - pop.radius) * progress);
                 pop.alpha = Math.max(0, 1 - progress);
-
-                ctx.save();
                 ctx.globalAlpha = pop.alpha;
                 ctx.beginPath();
                 ctx.arc(pop.x, pop.y, currentRadius, 0, Math.PI * 2);
@@ -22252,10 +23893,8 @@ class DotsSurvivor {
                 ctx.strokeStyle = '#fff';
                 ctx.lineWidth = 2;
                 ctx.stroke();
-                ctx.restore();
-
-                return true;
-            });
+            }
+            ctx.globalAlpha = 1;
         }
 
         // Aura Fire Circle - visual removed (damage effect still active, just no ugly ring)
@@ -22419,6 +24058,7 @@ class DotsSurvivor {
 
         // Shop-purchased attacks: beams, slow pulses, orbital eyes/swords.
         this.drawShopAttacks(ctx);
+        this.drawRunAugments(ctx);
         this.drawEnemyDeathAnims(ctx);
 
         // Player
@@ -23007,13 +24647,15 @@ class DotsSurvivor {
 
         ctx.save();
 
-        // Fine grid lines (subtle, demonic red)
+        // Fine grid lines (batched into a single stroke call per frame)
         const gs = 120;
         ctx.strokeStyle = 'rgba(80, 10, 10, 0.08)';
         ctx.lineWidth = 1;
         const ox = -wx % gs, oy = -wy % gs;
-        for (let x = ox; x < this.canvas.width; x += gs) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, this.canvas.height); ctx.stroke(); }
-        for (let y = oy; y < this.canvas.height; y += gs) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(this.canvas.width, y); ctx.stroke(); }
+        ctx.beginPath();
+        for (let x = ox; x < this.canvas.width; x += gs) { ctx.moveTo(x, 0); ctx.lineTo(x, this.canvas.height); }
+        for (let y = oy; y < this.canvas.height; y += gs) { ctx.moveTo(0, y); ctx.lineTo(this.canvas.width, y); }
+        ctx.stroke();
 
         // Section divider lines
         const pulse = 0.4 + Math.sin(t / 800) * 0.15;
@@ -23456,7 +25098,58 @@ class DotsSurvivor {
             else levelSpriteKey = 'player_level1';
         }
 
-        // Get the level-based sprite
+        // Get the level-based sprite (or custom procedural sprite for Stormcaller)
+        if (this.selectedClass?.id === 'stormcaller') {
+            const t = (this.gameTime || 0) * 0.005;
+            const hover = Math.sin(t * 2) * 3.5;
+            const r = p.radius;
+            ctx.save();
+            ctx.translate(p.x, p.y + hover);
+            // Orbiting tempest ring
+            ctx.strokeStyle = 'rgba(125, 211, 252, 0.7)';
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.ellipse(0, r * 0.35, r * 1.45, r * 0.55, Math.sin(t) * 0.18, 0, Math.PI * 2);
+            ctx.stroke();
+            // Cloak body
+            ctx.fillStyle = '#0f172a';
+            ctx.strokeStyle = '#38bdf8';
+            ctx.lineWidth = 2.5;
+            ctx.beginPath();
+            ctx.moveTo(0, -r * 1.35);
+            ctx.lineTo(-r * 0.95, r * 0.15);
+            ctx.lineTo(-r * 0.55, r * 1.25);
+            ctx.lineTo(0, r * 1.45);
+            ctx.lineTo(r * 0.55, r * 1.25);
+            ctx.lineTo(r * 0.95, r * 0.15);
+            ctx.closePath();
+            ctx.fill();
+            ctx.stroke();
+            // Hood + glowing storm eyes
+            ctx.fillStyle = '#1e293b';
+            ctx.beginPath();
+            ctx.arc(0, -r * 0.55, r * 0.55, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.strokeStyle = '#bae6fd';
+            ctx.lineWidth = 1.5;
+            ctx.stroke();
+            ctx.fillStyle = '#e0f2fe';
+            ctx.beginPath();
+            ctx.arc(-r * 0.18, -r * 0.55, 2.5, 0, Math.PI * 2);
+            ctx.arc(r * 0.18, -r * 0.55, 2.5, 0, Math.PI * 2);
+            ctx.fill();
+            // Crackling shoulder arcs
+            ctx.strokeStyle = '#7dd3fc';
+            ctx.lineWidth = 2;
+            const a1 = t * 2.2;
+            ctx.beginPath();
+            ctx.moveTo(Math.cos(a1) * r * 1.1, Math.sin(a1) * r * 0.7);
+            ctx.lineTo(Math.cos(a1 + 0.5) * r * 1.45, Math.sin(a1 + 0.5) * r * 0.95);
+            ctx.stroke();
+            ctx.restore();
+            ctx.globalAlpha = 1;
+            return;
+        }
         const playerSprite = SPRITE_CACHE[levelSpriteKey];
 
         if (playerSprite) {
@@ -23731,9 +25424,24 @@ class DotsSurvivor {
 
     drawCombatBar(ctx, x, y, w, h, pct, color, options = {}) {
         const fillPct = Math.max(0, Math.min(1, Number.isFinite(pct) ? pct : 0));
-        const radius = options.radius ?? Math.max(2, h / 2);
         const inset = Math.max(1, Math.min(2, Math.floor(h / 4)));
         const fillW = Math.max(0, (w - inset * 2) * fillPct);
+
+        // Fast path for standard enemy HP bars (avoids save/restore, gradients, and roundRect tessellation)
+        if (!options.label && !options.glow && h <= 6) {
+            ctx.fillStyle = options.backdrop || 'rgba(3, 6, 12, 0.78)';
+            ctx.fillRect(x, y, w, h);
+            if (fillW > 0) {
+                ctx.fillStyle = color;
+                ctx.fillRect(x + inset, y + inset, fillW, h - inset * 2);
+            }
+            ctx.strokeStyle = options.border || 'rgba(255,255,255,0.22)';
+            ctx.lineWidth = 1;
+            ctx.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1);
+            return;
+        }
+
+        const radius = options.radius ?? Math.max(2, h / 2);
         const glowColor = options.glowColor || color;
 
         ctx.save();
@@ -24126,6 +25834,9 @@ class DotsSurvivor {
         } else if (classId === 'angelic_knight') {
             qAbility = { name: 'Radiant Lance', icon: 'Q', key: 'Q', color: '#fff2a8' };
             eAbility = { name: 'Seraphic Aegis', icon: 'E', key: 'E', color: '#7dd3fc' };
+        } else if (classId === 'stormcaller') {
+            qAbility = { name: 'Volt Dash', icon: '⚡', key: 'Q', color: '#38bdf8' };
+            eAbility = { name: 'Maelstrom Call', icon: '🌩️', key: 'E', color: '#818cf8' };
         } else if (classId === 'void_blade') {
             qAbility = { name: 'Voidstep Dash', icon: '⚔️', key: 'Q', color: '#8B0000' };
             eAbility = { name: 'Crimson Catastrophe', icon: '🗡️', key: 'E', color: '#ff0000' };
