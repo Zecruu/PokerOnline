@@ -1,0 +1,309 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <title>Flip Match — Multiplayer Card Matching</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="bg-orb bg-orb-1" aria-hidden="true"></div>
+  <div class="bg-orb bg-orb-2" aria-hidden="true"></div>
+
+  <!-- ==================== MENU SCREEN ==================== -->
+  <div id="menuScreen" class="screen active">
+    <div class="shell menu-shell">
+      <header class="top-nav">
+        <a href="/" class="hub-back-link">← Zecru Hub</a>
+        <div class="nav-actions">
+          <button id="btnMenuRules" class="pill-btn" type="button">How to Play</button>
+          <button id="btnMenuMute" class="icon-btn" type="button" title="Toggle Sound" aria-label="Toggle Sound">🔊</button>
+        </div>
+      </header>
+
+      <section class="hero-card">
+        <div class="hero-cards-preview" aria-hidden="true">
+          <div class="mini-card mini-back">✦</div>
+          <div class="mini-card mini-face" style="--tint:#fbbf24">👑</div>
+          <div class="mini-card mini-face" style="--tint:#fbbf24">👑</div>
+          <div class="mini-card mini-back">✦</div>
+        </div>
+        <h1 class="brand-title">FLIP <span>MATCH</span></h1>
+        <p class="brand-sub">Turn-based memory card matching • Play online with 2–6 friends, Pass &amp; Play, or vs Bot</p>
+
+        <div id="rejoinBanner" class="rejoin-banner hidden">
+          <div class="rejoin-info">
+            <strong>Rejoin Room <span id="rejoinCodeLabel">------</span>?</strong>
+            <span>Your seat is saved if the table is still active.</span>
+          </div>
+          <div class="rejoin-btns">
+            <button id="btnRejoinLast" class="btn btn-primary btn-sm" type="button">Reconnect</button>
+            <button id="btnDismissRejoin" class="btn btn-ghost btn-sm" type="button">Dismiss</button>
+          </div>
+        </div>
+
+        <div class="name-row">
+          <label for="playerNameInput">Your Name</label>
+          <input id="playerNameInput" type="text" maxlength="18" placeholder="Enter your name" autocomplete="nickname">
+        </div>
+      </section>
+
+      <section class="mode-grid">
+        <!-- Online with Friends -->
+        <article class="glass-card mode-card mode-featured">
+          <div class="mode-badge">ONLINE • 2–6 FRIENDS</div>
+          <h2>Play Online</h2>
+          <p>Create a private room, share the 6-letter code or link, and take turns matching pairs live.</p>
+
+          <button id="btnCreateRoom" class="btn btn-primary btn-block" type="button">Create Private Room</button>
+
+          <div class="divider-or"><span>or join a friend's room</span></div>
+
+          <div class="join-row">
+            <input
+              id="joinCodeInput"
+              class="code-input"
+              type="text"
+              maxlength="6"
+              placeholder="ROOM CODE"
+              autocomplete="off"
+              autocapitalize="characters"
+              spellcheck="false"
+              inputmode="text"
+              aria-label="Room Code"
+            >
+            <button id="btnJoinRoom" class="btn btn-secondary btn-join" type="button">Join</button>
+          </div>
+        </article>
+
+        <!-- Pass & Play -->
+        <article class="glass-card mode-card">
+          <div class="mode-badge badge-purple">SAME DEVICE • 2–6 FRIENDS</div>
+          <h2>Pass &amp; Play</h2>
+          <p>Take turns right on one screen with friends next to you. No internet required.</p>
+          <div class="pass-players-preview">
+            <div id="passPlayerInputs" class="pass-player-list"></div>
+            <div class="pass-controls">
+              <button id="btnAddPassPlayer" class="btn btn-ghost btn-sm" type="button">+ Add Friend</button>
+              <button id="btnStartPassPlay" class="btn btn-secondary" type="button">Start Pass &amp; Play</button>
+            </div>
+          </div>
+        </article>
+
+        <!-- Solo vs Memory Bot -->
+        <article class="glass-card mode-card">
+          <div class="mode-badge badge-gold">1v1 • VS MEMORY BOT</div>
+          <h2>Solo vs Bot</h2>
+          <p>Test your memory head-to-head against a fair bot that remembers flipped cards.</p>
+          <div class="seg-group" id="botDiffPicker" role="group" aria-label="Bot Difficulty">
+            <button class="seg-btn" data-val="easy" type="button">Easy</button>
+            <button class="seg-btn active" data-val="normal" type="button">Normal</button>
+            <button class="seg-btn" data-val="hard" type="button">Hard</button>
+          </div>
+          <button id="btnStartBot" class="btn btn-gold btn-block" type="button">Play vs Bot</button>
+        </article>
+      </section>
+
+      <!-- Default Board & Deck Options -->
+      <section class="glass-card prefs-card">
+        <div class="prefs-row">
+          <div class="pref-group">
+            <span class="pref-label">Board Size</span>
+            <div class="seg-group" id="menuBoardPicker">
+              <button class="seg-btn" data-val="4x3" type="button">4×3 (6p)</button>
+              <button class="seg-btn active" data-val="4x4" type="button">4×4 (8p)</button>
+              <button class="seg-btn" data-val="6x4" type="button">6×4 (12p)</button>
+              <button class="seg-btn" data-val="6x6" type="button">6×6 (18p)</button>
+            </div>
+          </div>
+          <div class="pref-group">
+            <span class="pref-label">Card Deck</span>
+            <div class="seg-group" id="menuThemePicker">
+              <button class="seg-btn active" data-val="arcade" type="button">⚡ Arcade</button>
+              <button class="seg-btn" data-val="critters" type="button">🦊 Critters</button>
+              <button class="seg-btn" data-val="treats" type="button">🍕 Snacks</button>
+              <button class="seg-btn" data-val="royal" type="button">♠ Royal</button>
+            </div>
+          </div>
+          <div class="pref-group">
+            <span class="pref-label">On Match</span>
+            <div class="seg-group" id="menuRulePicker">
+              <button class="seg-btn active" data-val="bonus" type="button">Go Again</button>
+              <button class="seg-btn" data-val="alternate" type="button">Strict Turns</button>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
+  </div>
+
+  <!-- ==================== ONLINE LOBBY SCREEN ==================== -->
+  <div id="lobbyScreen" class="screen">
+    <div class="shell lobby-shell">
+      <header class="top-nav">
+        <button id="btnLeaveLobby" class="pill-btn" type="button">← Leave Room</button>
+        <div class="nav-actions">
+          <button id="btnLobbyMute" class="icon-btn" type="button" aria-label="Toggle Sound">🔊</button>
+        </div>
+      </header>
+
+      <section class="glass-card lobby-hero">
+        <span class="lobby-kicker">SHARE THIS ROOM CODE WITH FRIENDS</span>
+        <div class="room-code-display" id="lobbyRoomCode">------</div>
+        <div class="share-actions">
+          <button id="btnCopyCode" class="btn btn-secondary btn-sm" type="button">📋 Copy Code</button>
+          <button id="btnCopyLink" class="btn btn-ghost btn-sm" type="button">🔗 Copy Invite Link</button>
+        </div>
+      </section>
+
+      <div class="lobby-grid">
+        <section class="glass-card lobby-panel">
+          <div class="panel-head">
+            <h2>Players</h2>
+            <span id="lobbyPlayerCount" class="count-pill">1 / 6</span>
+          </div>
+          <ul id="lobbyPlayerList" class="player-roster"></ul>
+          <p id="lobbyWaitHint" class="wait-hint">Waiting for at least 1 friend to join…</p>
+        </section>
+
+        <section class="glass-card lobby-panel">
+          <div class="panel-head">
+            <h2>Match Settings</h2>
+            <span id="lobbySettingsNote" class="muted-note">Host controls</span>
+          </div>
+
+          <div class="setting-stack" id="lobbySettingsPanel">
+            <div class="pref-group">
+              <span class="pref-label">Board Size</span>
+              <div class="seg-group" id="lobbyBoardPicker">
+                <button class="seg-btn" data-val="4x3" type="button">4×3</button>
+                <button class="seg-btn active" data-val="4x4" type="button">4×4</button>
+                <button class="seg-btn" data-val="6x4" type="button">6×4</button>
+                <button class="seg-btn" data-val="6x6" type="button">6×6</button>
+              </div>
+            </div>
+
+            <div class="pref-group">
+              <span class="pref-label">Card Deck</span>
+              <div class="seg-group" id="lobbyThemePicker">
+                <button class="seg-btn active" data-val="arcade" type="button">⚡ Arcade</button>
+                <button class="seg-btn" data-val="critters" type="button">🦊 Critters</button>
+                <button class="seg-btn" data-val="treats" type="button">🍕 Snacks</button>
+                <button class="seg-btn" data-val="royal" type="button">♠ Royal</button>
+              </div>
+            </div>
+
+            <div class="pref-group">
+              <span class="pref-label">When You Match a Pair</span>
+              <div class="seg-group" id="lobbyRulePicker">
+                <button class="seg-btn active" data-val="bonus" type="button">Bonus Turn</button>
+                <button class="seg-btn" data-val="alternate" type="button">Pass Turn</button>
+              </div>
+            </div>
+
+            <div class="pref-group">
+              <span class="pref-label">Turn Timer</span>
+              <div class="seg-group" id="lobbyTimerPicker">
+                <button class="seg-btn active" data-val="0" type="button">Off</button>
+                <button class="seg-btn" data-val="15" type="button">15s</button>
+                <button class="seg-btn" data-val="25" type="button">25s</button>
+                <button class="seg-btn" data-val="45" type="button">45s</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="lobby-start-wrap">
+            <button id="btnStartOnline" class="btn btn-primary btn-block" type="button" disabled>
+              Waiting for Players (1/2+)
+            </button>
+            <p id="lobbyGuestNote" class="muted-note hidden">Waiting for host to start the match…</p>
+          </div>
+        </section>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== GAME SCREEN ==================== -->
+  <div id="gameScreen" class="screen">
+    <div class="game-layout">
+      <header class="game-topbar">
+        <div class="topbar-left">
+          <button id="btnExitGame" class="pill-btn" type="button">← Menu</button>
+          <span id="gameRoomBadge" class="room-pill hidden">ROOM: ------</span>
+        </div>
+        <div class="topbar-center">
+          <span id="pairsProgress" class="progress-pill">0 / 8 Pairs</span>
+          <span id="turnTimerPill" class="timer-pill hidden">⏱ 25s</span>
+        </div>
+        <div class="topbar-right">
+          <button id="btnGameRules" class="icon-btn" type="button" title="How to Play" aria-label="How to Play">?</button>
+          <button id="btnGameMute" class="icon-btn" type="button" title="Toggle Sound" aria-label="Toggle Sound">🔊</button>
+        </div>
+      </header>
+
+      <!-- Turn & Event Banner -->
+      <div id="turnBanner" class="turn-banner">
+        <div class="turn-dot" id="turnDot"></div>
+        <div class="turn-copy">
+          <strong id="turnHeadline">Player 1's Turn</strong>
+          <span id="turnSubline">Flip two cards to find a match!</span>
+        </div>
+      </div>
+
+      <!-- Scoreboard Strip -->
+      <div id="scoreboardStrip" class="scoreboard-strip" aria-label="Scoreboard"></div>
+
+      <!-- Card Board Stage -->
+      <main class="board-stage">
+        <div id="cardGrid" class="card-grid" data-cols="4" data-rows="4"></div>
+      </main>
+    </div>
+  </div>
+
+  <!-- ==================== GAME OVER MODAL ==================== -->
+  <div id="gameOverModal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="winTitle">
+    <div class="modal-card gameover-card">
+      <div class="trophy-burst" aria-hidden="true">🏆</div>
+      <h2 id="winTitle">Winner!</h2>
+      <p id="winSub" class="modal-sub">All pairs matched!</p>
+
+      <div id="standingsTable" class="standings-list"></div>
+
+      <div class="gameover-actions">
+        <button id="btnRematch" class="btn btn-primary" type="button">Play Again</button>
+        <button id="btnBackToLobby" class="btn btn-secondary hidden" type="button">Back to Lobby</button>
+        <button id="btnGameOverMenu" class="btn btn-ghost" type="button">Main Menu</button>
+      </div>
+      <p id="guestRematchNote" class="muted-note hidden">Waiting for host to start a rematch…</p>
+    </div>
+  </div>
+
+  <!-- ==================== RULES MODAL ==================== -->
+  <div id="rulesModal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="rulesHeading">
+    <div class="modal-card rules-card">
+      <div class="modal-head">
+        <h2 id="rulesHeading">How to Play Flip Match</h2>
+        <button class="icon-btn" data-close="rulesModal" type="button" aria-label="Close">✕</button>
+      </div>
+      <ul class="rules-list">
+        <li><strong>Take Turns:</strong> On your turn, flip any two face-down cards on the board.</li>
+        <li><strong>Make a Match:</strong> If both cards show the same symbol, you claim the pair (+1) and build a streak!</li>
+        <li><strong>Go Again (Classic):</strong> With Bonus Turn enabled, matching a pair lets you flip again until you miss. Switch to <em>Strict Turns</em> if you want turns to alternate every time.</li>
+        <li><strong>Remember Locations:</strong> If the two cards don't match, everyone sees them briefly before they flip back face-down and play passes to the next friend.</li>
+        <li><strong>Win the Match:</strong> When all pairs are found, the player with the most matched pairs wins!</li>
+      </ul>
+      <button class="btn btn-primary btn-block" data-close="rulesModal" type="button">Got It!</button>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+  <script src="https://cdn.socket.io/4.7.4/socket.io.min.js"></script>
+  <script src="engine.js"></script>
+  <script src="cards.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

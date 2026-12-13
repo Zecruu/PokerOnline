@@ -10,6 +10,7 @@ const path = require('path');
 const { Room } = require('./models');
 const { createDeck, shuffleDeck, evaluateHand, makeAIDecision, getRandomTaunt, HoldemRules } = require('./gameLogic');
 const { registerMahjongHandlers } = require('./mahjong');
+const { registerMatchDuelHandlers } = require('./matchduel');
 const {
     isBlackjackRoom,
     createBlackjackTable,
@@ -3393,6 +3394,9 @@ setInterval(kcTick, 30000);
 
 // ─── Mahj Parlor Socket.io events ────────────────────────
 registerMahjongHandlers(io);
+
+// ─── Flip Match Socket.io events ─────────────────────────
+registerMatchDuelHandlers(io);
 
 // ─── KC Socket.io events ─────────────────────────────────
 io.on('connection', (socket) => {

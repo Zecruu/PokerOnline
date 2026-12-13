@@ -6,6 +6,17 @@ import { GameCard } from "@/components/game-card";
 
 const ALL_GAMES = [
   {
+    id: "match-duel",
+    title: "Flip Match",
+    description: "Turn-based card matching against your friends! Flip cards, build streaks, and out-remember rivals online (2–6P), Pass & Play, or vs Memory Bot.",
+    thumbnail: "/games/match-duel/thumbnail.svg",
+    href: "/games/match-duel/index.html",
+    badge: "NEW",
+    badgeColor: "gold" as const,
+    isFree: true,
+    category: "card",
+  },
+  {
     id: "stick-royale",
     title: "Stick Royale",
     description: "Clash-style lane battler with stick-figure units. Elixir, cards, towers, and an augment pick every 30s. Solo, co-op survival, or 1v1.",

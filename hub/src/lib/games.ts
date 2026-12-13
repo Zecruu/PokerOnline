@@ -16,6 +16,17 @@ export interface Game {
 
 export const GAMES: Game[] = [
   {
+    id: "match-duel",
+    title: "Flip Match",
+    description:
+      "Turn-based card matching against your friends! Flip cards, build streaks, and out-remember rivals online (2–6P), Pass & Play, or vs Memory Bot.",
+    thumbnail: "/games/match-duel/thumbnail.svg",
+    href: "/games/match-duel/index.html",
+    badge: "NEW",
+    badgeColor: "gold",
+    isFree: true,
+  },
+  {
     id: "pastel-town",
     title: "Pastel Town",
     description:
